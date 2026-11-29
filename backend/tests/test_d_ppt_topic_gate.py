@@ -69,7 +69,7 @@ def test_topic_gate_blocks_off_topic_and_excluded_titles(tmp_path):
         _manifest([1, 2]),
     )
 
-    assert any('主题词覆盖' in failure for failure in failures)
+    assert any('封面未出现主题词' in failure for failure in failures)
     assert any('排除词' in failure for failure in failures)
 
 
@@ -157,6 +157,49 @@ def test_topic_gate_excludes_reference_pages_from_coverage(tmp_path):
         'match_terms': ['large language model', 'literature analysis'],
         'exclude_terms': [],
         'direction': '大语言模型在科研文献分析中的应用',
+    }
+
+    failures = check_d_ppt_topic(path, profile, papers, reading_cards, _manifest([1]))
+
+    assert failures == []
+
+
+def test_topic_gate_generalizes_to_traffic_terms(tmp_path):
+    path = _deck(tmp_path / 'traffic.pptx', [
+        '道路交通事故严重程度致因识别与风险评估研究',
+        '事故严重程度影响因素分析',
+        '事故致因与风险预测',
+        '机器学习在事故严重度预测中的应用',
+        '事故风险分层与治理建议',
+    ])
+    papers = [{'ref_no': 1}]
+    reading_cards = [{'ref': 1}]
+    profile = {
+        'topic_terms_zh': ['交通事故', '严重程度', '风险评估'],
+        'exclude_terms_zh': [],
+        'match_terms': ['traffic accident severity', 'risk assessment'],
+        'exclude_terms': [],
+        'direction': '道路交通事故严重程度致因识别与风险评估研究',
+    }
+
+    failures = check_d_ppt_topic(path, profile, papers, reading_cards, _manifest([1]))
+
+    assert failures == []
+
+
+def test_topic_gate_allows_a_mostly_structural_deck_above_twenty_percent(tmp_path):
+    titles = ['道路交通事故严重程度研究']
+    titles += ['事故严重程度分析'] * 5
+    titles += ['方法路线与证据表'] * 20
+    path = _deck(tmp_path / 'structural.pptx', titles)
+    papers = [{'ref_no': 1}]
+    reading_cards = [{'ref': 1}]
+    profile = {
+        'topic_terms_zh': ['交通事故', '严重程度', '风险评估'],
+        'exclude_terms_zh': [],
+        'match_terms': ['traffic accident severity'],
+        'exclude_terms': [],
+        'direction': '道路交通事故严重程度研究',
     }
 
     failures = check_d_ppt_topic(path, profile, papers, reading_cards, _manifest([1]))

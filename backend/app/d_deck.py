@@ -344,7 +344,7 @@ class DDeck:
         progress = counts.get('progress') or []
         methods = counts.get('method_comparison') or []
         reading = counts.get('reading_cards') or []
-        ref_pages = max(1, math.ceil(len(self.references) / 5)) if self.references else 1
+        ref_pages = max(1, math.ceil(len(self._reference_entries()) / 6))
         fixed = 1 + 1 + 1 + 1 + 1 + 1  # cover toc bg retrieval year topics
         progress_pages = len(progress) if progress else 3
         method_pages = 1 + (len(methods) if methods else 4) + 1
@@ -707,12 +707,46 @@ class DDeck:
         self.manifest.append({'page': len(self.records), 'kind': 'diagram', 'name': '团队讨论问题',
                               'degraded': False, 'reason': ''})
 
-    def reference_pages(self):
+    @staticmethod
+    def _entry_ref(entry):
+        match = re.match(r'^\s*\[(\d+)\]', str(entry or ''))
+        return int(match.group(1)) if match else 0
+
+    def _cited_refs(self):
+        refs = set()
+        for row in self.components.get('progress') or []:
+            for ref in row.get('refs') or []:
+                try:
+                    refs.add(int(ref))
+                except (TypeError, ValueError):
+                    pass
+        for row in self.components.get('method_comparison') or []:
+            for ref in row.get('refs') or []:
+                try:
+                    refs.add(int(ref))
+                except (TypeError, ValueError):
+                    pass
+        for card in self.components.get('reading_cards') or []:
+            try:
+                refs.add(int(card.get('ref')))
+            except (TypeError, ValueError):
+                pass
+        refs.discard(0)
+        return refs
+
+    def _reference_entries(self):
         entries = [r.get('text') if isinstance(r, dict) else str(r) for r in self.references]
         entries = [e for e in entries if e]
-        if not entries:
-            entries = ['参考文献未生成。']
-        per_page = 5
+        cited = self._cited_refs()
+        if cited:
+            filtered = [entry for entry in entries if self._entry_ref(entry) in cited]
+            if filtered:
+                entries = filtered
+        return entries or ['参考文献未生成。']
+
+    def reference_pages(self):
+        entries = self._reference_entries()
+        per_page = 6
         pages = math.ceil(len(entries) / per_page)
         for page_index in range(0, len(entries), per_page):
             chunk = entries[page_index: page_index + per_page]

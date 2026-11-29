@@ -140,3 +140,22 @@ def test_ppt_citations_add_abstract_labels_for_b_level_refs():
     assert _label_abstract_refs('代表文献 [2][4] 报告了结果。', {2, 4}) == '代表文献 [2][4]（据摘要） 报告了结果。'
     assert _label_abstract_refs('代表文献 [2][5] 报告了结果。', {2}) == '代表文献 [2][5]（部分据摘要） 报告了结果。'
     assert _label_abstract_refs('代表文献 [2]（据摘要）报告了结果。', {2}) == '代表文献 [2]（据摘要）报告了结果。'
+
+
+def test_d_references_only_include_refs_cited_on_slides():
+    from app.d_deck import DDeck
+
+    deck = object.__new__(DDeck)
+    deck.references = [{'text': f'[{number}] Reference {number}'} for number in range(1, 51)]
+    deck.components = {
+        'progress': [{'refs': [1, 2]}],
+        'method_comparison': [{'refs': [3, 4]}],
+        'reading_cards': [{'ref': 5}],
+    }
+
+    entries = deck._reference_entries()
+
+    assert [deck._entry_ref(entry) for entry in entries] == [1, 2, 3, 4, 5]
+    total, plan = deck.plan()
+    assert plan['refs'] == 1
+    assert total <= 30

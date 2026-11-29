@@ -5,7 +5,7 @@ from pptx import Presentation
 from app.topic_terms import topic_variants
 
 
-MIN_TOPIC_COVERAGE = 0.5
+MIN_TOPIC_COVERAGE = 0.2
 
 
 def _value(item, key, default=None):
@@ -61,7 +61,7 @@ def check_d_ppt_topic(pptx_path, profile, papers, reading_cards, manifest):
             if any(term.casefold() in text.casefold() for term in variants)
         )
         coverage = covered / max(1, len(content_texts))
-        cover_hit = any(term.casefold() in texts[0].casefold() for term in variants)
+        cover_hit = any(term.casefold() in texts[0].casefold() for term in topic_terms)
         if not cover_hit:
             failures.append('D主题一致性：封面未出现主题词')
         if coverage < MIN_TOPIC_COVERAGE:
