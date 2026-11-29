@@ -1196,12 +1196,12 @@ class Orchestrator:
             verified, figure_probes = preflight_d_figures(
                 papers,
                 task_dir,
-                refs=candidates or None,
+                refs=None,
                 target=7,
-                max_candidates=15,
+                max_candidates=25,
                 workers=3,
                 timeout=150,
-                budget=480,
+                budget=600,
             )
             allowed_reading_refs = verified[:7] if len(verified) >= 3 else candidates[:7]
             enforced = len(allowed_reading_refs) >= 3

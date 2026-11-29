@@ -818,12 +818,12 @@ def _write_pptx(task, body, references, path, figure_loader=None):
             )
 
     require_two = os.environ.get('D_REQUIRE_MIN_FIGURES', 'true').strip().lower() not in {'0', 'false', 'no', 'off'}
+    allow_text_only = os.environ.get('D_ALLOW_TEXT_ONLY', 'true').strip().lower() not in {'0', 'false', 'no', 'off'}
     if task.mode == 'D' and require_two:
         available = len(figure_bundle.assets) if figure_bundle is not None else 0
         if available < 2:
             attempts = list(getattr(figure_bundle, 'attempts', []) or [])
             has_oa_candidate = _attempts_have_oa_candidates(attempts)
-            allow_text_only = os.environ.get('D_ALLOW_TEXT_ONLY', 'true').strip().lower() not in {'0', 'false', 'no', 'off'}
             if one_pass or not has_oa_candidate or allow_text_only:
                 warnings.append(
                     f'D 原图不足：实际 {available} 张；'
@@ -882,8 +882,8 @@ def _write_pptx(task, body, references, path, figure_loader=None):
         except Exception:
             embedded = 0
         if embedded < 2:
-            if one_pass:
-                warnings.append(f'D PPT 实际嵌入原图 {embedded} 张，已按一遍过策略降级交付')
+            if one_pass or allow_text_only:
+                warnings.append(f'D PPT 实际嵌入原图 {embedded} 张，已降级交付；请查看 figure_preflight.json 与图获取日志。')
             else:
                 from app.ppt_figures import DFigureGateError
                 attempts = list(getattr(figure_bundle, 'attempts', []) or [])
