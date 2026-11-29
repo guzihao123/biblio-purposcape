@@ -16,10 +16,15 @@ except ImportError:
     RateLimitError = ()
 
 from app.config import get_settings
-from app.db import engine
+from app.db import (
+    DB_RETRY_ATTEMPTS,
+    engine,
+    is_transient_db_error as _is_transient_db_error,
+)
 from app.db import SessionLocal
 from app.models import InviteSession, Task, TaskAnswer, TaskEvent, TaskJob, TaskProgress
 from app.rate_limit import RATE_LIMIT_MESSAGE, get_rate_limiter
+from app.stage_errors import StageInputError
 from app.stage_watchdog import StageWatchdog
 from sqlalchemy.exc import DBAPIError
 import time as _time
@@ -179,6 +184,35 @@ def _message(stage, kind):
     )
 
 
+# Supavisor/poolers terminate idle or long-lived TLS connections; the worker
+# must reconnect instead of leaving the RQ job (and task state) stranded.
+def _dispose_engine():
+    try:
+        engine.dispose()
+    except Exception:
+        pass
+
+
+def _db_retry_pause(attempt):
+    _time.sleep(0.5 * (attempt + 1))
+
+
+def _retry_transient_db(db, operation, attempts=DB_RETRY_ATTEMPTS):
+    """Reconnect and retry a read/easily repeatable transaction once TLS dies."""
+    for attempt in range(attempts):
+        try:
+            return operation()
+        except DBAPIError as error:
+            if attempt == attempts - 1 or not _is_transient_db_error(error):
+                raise
+            try:
+                db.rollback()
+            except Exception:
+                pass
+            _dispose_engine()
+            _db_retry_pause(attempt)
+
+
 def record_event(db, task_id, kind, payload=None):
     """Persist one ordered task event in the caller's transaction."""
     event = TaskEvent(
@@ -236,20 +270,28 @@ def _record_failure_in_new_session(
 ):
     """Best-effort failure persistence isolated from the aborted worker transaction."""
     factory = session_factory or SessionLocal
-    try:
-        with factory() as failure_db:
-            _record_failure(
-                failure_db,
-                task_id,
-                stage,
-                input_hash,
-                protected,
-                **kwargs,
-            )
-    except Exception:
-        # The original safe exception is still raised. If the database is also
-        # unavailable, no raw database/Redis diagnostic can cross the RQ boundary.
-        pass
+    for attempt in range(DB_RETRY_ATTEMPTS):
+        try:
+            with factory() as failure_db:
+                _record_failure(
+                    failure_db,
+                    task_id,
+                    stage,
+                    input_hash,
+                    protected,
+                    **kwargs,
+                )
+            return
+        except Exception as error:
+            # The original safe exception is still raised. If the database is also
+            # unavailable, no raw database/Redis diagnostic can cross the RQ boundary.
+            if (
+                attempt == DB_RETRY_ATTEMPTS - 1
+                or not _is_transient_db_error(error)
+            ):
+                return
+            _dispose_engine()
+            _db_retry_pause(attempt)
 
 
 def _consume_stage_quotas(db, task, stage, input_hash):
@@ -335,7 +377,7 @@ def _finalize_success(task_id, stage, input_hash, result, session=None):
         return _write_finalization(db, task_id, stage, input_hash, result)
 
 
-def _finalize_success_with_retry(task_id, stage, input_hash, result, session=None, attempts=2):
+def _finalize_success_with_retry(task_id, stage, input_hash, result, session=None, attempts=DB_RETRY_ATTEMPTS):
     last_error = None
     for attempt in range(attempts):
         try:
@@ -353,6 +395,38 @@ def _finalize_success_with_retry(task_id, stage, input_hash, result, session=Non
     raise last_error
 
 
+def _mark_stage_started(db, task_id, stage, input_hash):
+    progress = _progress_for(db, task_id)
+    progress.stage = stage
+    progress.input_hash = input_hash
+    progress.message = _message(stage, 'started')
+    progress.percent = 0
+    progress.checkpoint = None
+    progress.traceback = None
+    _set_job_status(db, task_id, stage, 'started')
+    record_event(db, task_id, 'started', _event_details(stage, input_hash))
+    db.commit()
+
+
+def _mark_stage_queued(factory, task_id, stage):
+    with factory() as db:
+        task = db.get(Task, task_id)
+        if task is None:
+            raise LookupError('Task not found')
+        input_hash = _hash_input(_stage_input(db, task_id, stage))
+        progress = _progress_for(db, task_id)
+        progress.stage = stage
+        progress.input_hash = input_hash
+        progress.message = _message(stage, 'queued')
+        progress.percent = 0
+        progress.checkpoint = None
+        progress.traceback = None
+        _set_job_status(db, task_id, stage, 'queued')
+        record_event(db, task_id, 'queued', _event_details(stage, input_hash))
+        db.commit()
+        return input_hash
+
+
 def run_stage(task_id, stage, session_id=None, job_id=None, input_hash=None):
     """Execute a registered stage and persist its recoverable progress."""
     if get_settings().task_store_authority == 'sites':
@@ -366,38 +440,39 @@ def run_stage(task_id, stage, session_id=None, job_id=None, input_hash=None):
             input_hash=input_hash,
         )
     with SessionLocal() as db:
-        task = db.get(Task, task_id)
-        if task is None:
-            raise LookupError('Task not found')
-
-        stage_input = _stage_input(db, task_id, stage)
-        input_hash = _hash_input(stage_input)
-        duplicate, existing_checkpoint = _duplicate_checkpoint(
-            db, task_id, stage, input_hash
-        )
-        if duplicate:
-            return existing_checkpoint
-
+        input_hash = None
         try:
-            progress = _progress_for(db, task_id)
-            progress.stage = stage
-            progress.input_hash = input_hash
-            progress.message = _message(stage, 'started')
-            progress.percent = 0
-            progress.checkpoint = None
-            progress.traceback = None
-            _set_job_status(db, task_id, stage, 'started')
-            record_event(db, task_id, 'started', _event_details(stage, input_hash))
-            db.commit()
+            task = _retry_transient_db(db, lambda: db.get(Task, task_id))
+            if task is None:
+                raise LookupError('Task not found')
+
+            stage_input = _retry_transient_db(
+                db, lambda: _stage_input(db, task_id, stage)
+            )
+            input_hash = _hash_input(stage_input)
+            duplicate, existing_checkpoint = _retry_transient_db(
+                db,
+                lambda: _duplicate_checkpoint(db, task_id, stage, input_hash),
+            )
+            if duplicate:
+                return existing_checkpoint
+
+            _retry_transient_db(
+                db,
+                lambda: _mark_stage_started(db, task_id, stage, input_hash),
+            )
 
             service = STAGE_SERVICES.get(stage)
             if service is None:
                 raise LookupError('No execution service is registered for this stage')
-            _consume_stage_quotas(db, task, stage, input_hash)
+            _retry_transient_db(
+                db,
+                lambda: _consume_stage_quotas(db, task, stage, input_hash),
+            )
             # Long model calls can outlive Supabase's idle connection timeout.
             # Snapshot the scalar task fields and release the pooled connection
             # before the call; stage services only need these fields.
-            db.refresh(task)
+            _retry_transient_db(db, lambda: db.refresh(task))
             stage_task = SimpleNamespace(
                 id=task.id,
                 session_id=task.session_id,
@@ -443,6 +518,24 @@ def run_stage(task_id, stage, session_id=None, job_id=None, input_hash=None):
                 event_type='rate_limited',
                 message=message,
                 retry_after=error.result.retry_after,
+            )
+            public_error = StageExecutionError(message)
+        except StageInputError as error:
+            protected = protected_traceback(error)
+            message = redact_sensitive_text(str(error))[:500] or SAFE_FAILURE_MESSAGE
+            print(
+                f'STAGE INPUT REJECTED task={task_id} stage={stage} {message}',
+                file=sys.stderr,
+                flush=True,
+            )
+            if db.is_active:
+                db.rollback()
+            _record_failure_in_new_session(
+                task_id,
+                stage,
+                input_hash,
+                protected,
+                message=message,
             )
             public_error = StageExecutionError(message)
         except Exception as error:
@@ -506,21 +599,19 @@ class QueueAdapter:
 
             return enqueue_remote_stage(self, task_id, stage, session_id)
         factory = self._session_factory or SessionLocal
-        with factory() as db:
-            task = db.get(Task, task_id)
-            if task is None:
-                raise LookupError('Task not found')
-            input_hash = _hash_input(_stage_input(db, task_id, stage))
-            progress = _progress_for(db, task_id)
-            progress.stage = stage
-            progress.input_hash = input_hash
-            progress.message = _message(stage, 'queued')
-            progress.percent = 0
-            progress.checkpoint = None
-            progress.traceback = None
-            _set_job_status(db, task_id, stage, 'queued')
-            record_event(db, task_id, 'queued', _event_details(stage, input_hash))
-            db.commit()
+        input_hash = None
+        for attempt in range(DB_RETRY_ATTEMPTS):
+            try:
+                input_hash = _mark_stage_queued(factory, task_id, stage)
+                break
+            except DBAPIError as error:
+                if (
+                    attempt == DB_RETRY_ATTEMPTS - 1
+                    or not _is_transient_db_error(error)
+                ):
+                    raise
+                _dispose_engine()
+                _db_retry_pause(attempt)
 
         try:
             return self.queue.enqueue(

@@ -405,11 +405,11 @@ def test_deck_embeds_image_and_manifest_records_source(tmp_path):
     from pptx import Presentation
 
     presentation = Presentation(deck_path)
-    assert any(
-        shape.shape_type == 13
-        for slide in presentation.slides
-        for shape in slide.shapes
-    )
+    images = [
+        shape for slide in presentation.slides for shape in slide.shapes
+        if shape.shape_type == 13
+    ]
+    assert len(images) >= 2
 
 
 def test_framework_refs_survive_max_refs_truncation(tmp_path):
@@ -537,3 +537,92 @@ def test_dockerfile_requires_pdf_backend_self_check():
     assert "PDF_FIGURES_BACKEND=pdfium" in dockerfile
     assert "backend=pypdfium2" in dockerfile
     assert "pdf_backend_crop.png" in dockerfile
+
+
+def test_prepare_d_figures_supplements_image_only_pdfs_to_two_assets(tmp_path):
+    from PIL import Image, ImageDraw
+
+    pdfs = {}
+    for ref in (1, 2):
+        image = Image.new('RGB', (500, 400), 'white')
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((40, 40, 460, 360), outline='black', width=3)
+        draw.ellipse((100, 100, 300, 300), fill='lightblue')
+        path = tmp_path / f'image_only_{ref}.pdf'
+        image.save(path, 'PDF')
+        pdfs[ref] = path
+    papers = [{'ref_no': ref, 'title': f'paper {ref}', 'abstract': 'x'} for ref in (1, 2)]
+
+    bundle = prepare_d_figures(
+        papers,
+        [{'ref': 1}, {'ref': 2}],
+        tmp_path,
+        include_supporting=False,
+        local_pdfs=pdfs,
+    )
+
+    assert len(bundle.assets) >= 2
+    assert all(asset.path.is_file() for asset in bundle.assets)
+    assert all(asset.acquisition for asset in bundle.assets)
+
+
+def test_d_ppt_rejects_fewer_than_two_original_figures(tmp_path):
+    from app.ppt_figures import FigureAsset, FigureBundle
+    from app.delivery import _write_pptx, _reference_entries
+
+    asset = _fake_png(tmp_path / 'figures' / 'only.png')
+    bundle = FigureBundle(
+        assets=[FigureAsset(1, '1', '唯一图', asset, 'Only.', '测试图', 'https://example.org/a.pdf', '正式版', '2', 'OA PDF 裁切', 'method')],
+        attempts=[],
+    )
+    task = _make_d_task(tmp_path)
+    references = _reference_entries('[1] Ref one.\n[2] Ref two.\n[3] Ref three.')
+
+    import pytest
+    with pytest.raises(RuntimeError, match='至少 2 张原图'):
+        _write_pptx(task, '', references, tmp_path / 'deck.pptx', figure_loader=lambda *args, **kwargs: bundle)
+
+
+def test_d_ppt_from_image_only_pdfs_contains_two_original_figures(tmp_path):
+    from PIL import Image, ImageDraw
+    from pptx import Presentation
+
+    pdfs = {}
+    for ref in (1, 2):
+        image = Image.new('RGB', (500, 400), 'white')
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((40, 40, 460, 360), outline='black', width=3)
+        draw.ellipse((100, 100, 300, 300), fill='lightblue')
+        path = tmp_path / f'paper_{ref}.pdf'
+        image.save(path, 'PDF')
+        pdfs[ref] = path
+
+    def loader(papers, cards, output, **kwargs):
+        return prepare_d_figures(
+            papers, cards, output,
+            include_supporting=False,
+            local_pdfs=pdfs,
+            max_refs=kwargs.get('max_refs', 5),
+        )
+
+    task = _make_d_task(tmp_path)
+    deck_path = tmp_path / 'two-figures.pptx'
+    _write_pptx(
+        task, '', _reference_entries('[1] One.\n[2] Two.\n[3] Three.'),
+        deck_path, figure_loader=loader,
+    )
+
+    presentation = Presentation(deck_path)
+    images = [
+        shape for slide in presentation.slides for shape in slide.shapes
+        if shape.shape_type == 13
+    ]
+    assert len(images) >= 2
+
+
+def test_figure_log_separates_extraction_from_deep_reading():
+    from app.ppt_figures import _log_depth
+
+    assert _log_depth('已读全文') == '已提取全文（取图）'
+    assert _log_depth('仅摘要') == '仅摘要'
+    assert _log_depth(None) == '仅摘要'

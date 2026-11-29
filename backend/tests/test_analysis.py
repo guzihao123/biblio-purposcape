@@ -601,6 +601,10 @@ def test_chat_model_uses_a_longer_timeout_for_thinking_writes(monkeypatch):
 def test_chat_model_requires_environment_credentials(monkeypatch):
     monkeypatch.delenv('QWEN_API_KEY', raising=False)
     monkeypatch.delenv('QWEN_BASE_URL', raising=False)
+    monkeypatch.setattr(
+        'app.qwen.get_settings',
+        lambda: SimpleNamespace(qwen_api_key='', qwen_base_url='', qwen_model=''),
+    )
 
     with pytest.raises(RuntimeError, match='QWEN_API_KEY'):
         ChatModel()

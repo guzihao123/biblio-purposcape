@@ -213,3 +213,45 @@ def test_run_stage_failure_keeps_public_safe_message(db, task, monkeypatch):
     assert '/Users/private/failure.py' not in (progress.traceback or '')
     db.refresh(task)
     assert task.state == TaskState.ERROR.value
+
+
+def test_reporter_reconnects_after_transient_ssl_error(
+    db, task, session_factory, monkeypatch
+):
+    from sqlalchemy.exc import OperationalError
+
+    from app import db as db_module
+
+    progress = db.get(TaskProgress, task.id)
+    db.commit()
+    calls = {'n': 0}
+
+    class BrokenSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, traceback):
+            return False
+
+        def get(self, *args, **kwargs):
+            raise OperationalError(
+                'SELECT task_progress',
+                {},
+                Exception('SSL error: unexpected eof while reading'),
+            )
+
+    def flaky_factory():
+        calls['n'] += 1
+        return BrokenSession() if calls['n'] == 1 else session_factory()
+
+    monkeypatch.setattr(db_module, 'dispose_engine', lambda: None)
+    monkeypatch.setattr(db_module, 'retry_db_pause', lambda attempt: None)
+
+    reporter = TaskProgressReporter(task.id, 'search', session_factory=flaky_factory)
+    report_stage_phase('search', 'factors', reporter=reporter)
+
+    db.expire_all()
+    progress = db.get(TaskProgress, task.id)
+    assert progress.message == '正在分析论文：因素抽取'
+    assert progress.percent == 35
+    assert calls['n'] == 2

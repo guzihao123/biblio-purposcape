@@ -16,10 +16,13 @@ from pathlib import Path
 from typing import Optional, Sequence
 from urllib.parse import unquote
 
+from app.stage_errors import StageInputError
+
 
 MAX_POOL_SIZE = 50
 PAPER_TYPES = {'article', 'review', 'preprint'}
 MODES = {'A', 'B', 'C1', 'C2', 'D', 'E'}
+MIN_ANCHOR_PAPERS = 3
 BASE_SOURCE = 'openalex'
 SEARCH_SOURCES = ('openalex', 'arxiv', 'crossref', 'semantic_scholar')
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -61,6 +64,18 @@ _STOP_WORDS = {
 }
 
 
+class SearchDirectionMismatch(StageInputError):
+    def __init__(self, matched, total, anchor_terms):
+        self.matched = matched
+        self.total = total
+        self.anchor_terms = list(anchor_terms)
+        sample = '、'.join(self.anchor_terms[:6])
+        super().__init__(
+            f'检索结果与研究方向不匹配：{total} 篇候选中仅 {matched} 篇包含方向关键词'
+            f'（{sample}）。请调整术语或年限后重试。'
+        )
+
+
 @dataclass(frozen=True)
 class SearchRequest:
     """Selected terms and extensions remain distinct, verbatim inputs."""
@@ -71,6 +86,10 @@ class SearchRequest:
     extensions: Sequence[str] = ()
     direction: str = ''
     semantic_scholar: bool = False
+    anchor_queries: Sequence[str] = ()
+    anchor_terms: Sequence[str] = ()
+    exclude_terms: Sequence[str] = ()
+    require_anchor: bool = False
 
     def __post_init__(self):
         if isinstance(self.terms, str) or isinstance(self.extensions, str):
@@ -79,15 +98,27 @@ class SearchRequest:
             raise TypeError('direction must be a string and semantic_scholar must be a bool')
         terms = list(self.terms)
         extensions = list(self.extensions)
+        anchor_queries = list(self.anchor_queries)
+        anchor_terms = list(self.anchor_terms)
+        exclude_terms = list(self.exclude_terms)
         if not terms or any(not isinstance(term, str) or not term.strip() for term in terms):
             raise ValueError('at least one non-empty selected term is required')
         if any(not isinstance(term, str) or not term.strip() for term in extensions):
             raise ValueError('extensions must be non-empty strings')
+        if any(not isinstance(term, str) or not term.strip() for term in anchor_queries):
+            raise ValueError('anchor_queries must be non-empty strings')
+        if any(not isinstance(term, str) or not term.strip() for term in anchor_terms):
+            raise ValueError('anchor_terms must be non-empty strings')
+        if any(not isinstance(term, str) or not term.strip() for term in exclude_terms):
+            raise ValueError('exclude_terms must be non-empty strings')
         mode = str(self.mode).upper()
         if mode not in MODES:
             raise ValueError('mode must be one of A, B, C1, C2, D, E')
         object.__setattr__(self, 'terms', terms)
         object.__setattr__(self, 'extensions', extensions)
+        object.__setattr__(self, 'anchor_queries', anchor_queries)
+        object.__setattr__(self, 'anchor_terms', anchor_terms)
+        object.__setattr__(self, 'exclude_terms', exclude_terms)
         object.__setattr__(self, 'mode', mode)
 
 
@@ -223,6 +254,24 @@ def _matches_query_relaxed(text, query):
     return hits >= required and (hits >= 2 or len(tokens) == 1)
 
 
+def _anchor_score(paper, anchor_terms):
+    text = ' '.join((
+        str(paper.get('title') or ''),
+        str(paper.get('abstract') or ''),
+    )).casefold()
+    score = 0
+    for term in anchor_terms:
+        normalized = str(term or '').strip().casefold()
+        if not normalized:
+            continue
+        if re.search(
+            r'(?<![a-z])' + re.escape(normalized) + r'(?![a-z])',
+            text,
+        ):
+            score += 1
+    return score
+
+
 def _lexical_relevance_score(title, abstract, term_sets):
     """Score the best matching query using only deterministic lexical evidence."""
 
@@ -333,7 +382,15 @@ def _merge_group(group):
     ]
     merged['_retrieval_rank'] = min(ranks) if ranks else None
     kinds = {paper.get('_query_kind') for paper in group if paper.get('_query_kind')}
-    merged['_query_kind'] = 'selected' if not kinds or 'selected' in kinds else 'extension'
+    if 'selected' in kinds:
+        merged['_query_kind'] = 'selected'
+    elif 'anchor' in kinds:
+        merged['_query_kind'] = 'anchor'
+    else:
+        merged['_query_kind'] = 'extension'
+    merged['_anchor_origin'] = any(
+        paper.get('_query_kind') == 'anchor' for paper in group
+    )
 
     term_sets = []
     seen_term_sets = set()
@@ -387,7 +444,12 @@ def _selection_key(paper, mode):
     elif mode == 'C2':
         mode_key = (abstract_last, citations, recency)
     elif mode == 'D':
-        mode_key = (abstract_last, recency, citations)
+        mode_key = (
+            -(paper.get('_anchor_score') or 0),
+            abstract_last,
+            recency,
+            citations,
+        )
     else:  # C1 established-writing references prioritize citations.
         mode_key = (citations, recency)
     return (
@@ -431,7 +493,17 @@ def min_pool_size():
     return max(0, value)
 
 
-def merge_records(records, limit=MAX_POOL_SIZE, from_year=None, terms=None, mode='A', min_pool=0):
+def merge_records(
+    records,
+    limit=MAX_POOL_SIZE,
+    from_year=None,
+    terms=None,
+    mode='A',
+    min_pool=0,
+    anchor_terms=(),
+    exclude_terms=(),
+    require_anchor=False,
+):
     """Merge identities, backfill real fields, filter, select, then number publicly."""
 
     mode = str(mode).upper()
@@ -441,6 +513,8 @@ def merge_records(records, limit=MAX_POOL_SIZE, from_year=None, terms=None, mode
     if limit < 0:
         raise ValueError('limit cannot be negative')
     limit = min(limit, MAX_POOL_SIZE)
+    anchor_terms = [str(term).strip() for term in anchor_terms if str(term).strip()]
+    exclude_terms = [str(term).strip() for term in exclude_terms if str(term).strip()]
     normalized = [_normalize_record(record) for record in records if isinstance(record, dict)]
 
     parents = list(range(len(normalized)))
@@ -492,7 +566,7 @@ def merge_records(records, limit=MAX_POOL_SIZE, from_year=None, terms=None, mode
         paper['_relevance_score'] = _lexical_relevance_score(
             paper.get('title'), paper.get('abstract'), term_sets
         )
-        if term_sets:
+        if term_sets and not paper.get('_anchor_origin'):
             text = (paper.get('title') or '') + '\n' + (paper.get('abstract') or '')
             if not any(
                 _matches_query(text, query)
@@ -500,6 +574,14 @@ def merge_records(records, limit=MAX_POOL_SIZE, from_year=None, terms=None, mode
                 for query in term_set
             ):
                 continue
+        if (
+            require_anchor
+            and exclude_terms
+            and not paper.get('_anchor_origin')
+            and _anchor_score(paper, exclude_terms) > 0
+            and _anchor_score(paper, anchor_terms) == 0
+        ):
+            continue
         eligible.append(paper)
 
     if min_pool and len(eligible) < min_pool:
@@ -522,6 +604,19 @@ def merge_records(records, limit=MAX_POOL_SIZE, from_year=None, terms=None, mode
             )
             eligible.append(paper)
             selected_keys.add(paper['_title_key'])
+
+    if require_anchor and anchor_terms:
+        for paper in eligible:
+            paper['_anchor_score'] = _anchor_score(paper, anchor_terms)
+        anchored = [
+            paper for paper in eligible
+            if paper.get('_anchor_score', 0) > 0
+        ]
+        if len(anchored) < MIN_ANCHOR_PAPERS:
+            raise SearchDirectionMismatch(
+                len(anchored), len(eligible), anchor_terms,
+            )
+        eligible = anchored
 
     eligible.sort(key=lambda paper: _selection_key(paper, mode))
     selected = [_finish_paper(paper) for paper in eligible[:limit]]
@@ -593,12 +688,20 @@ class SearchService:
         command.extend([
             '--limit', str(self.limit), '--sort', 'relevance', '--out', str(output_path),
         ])
+        child_env = os.environ.copy()
+        from app.config import get_settings
+        settings = get_settings()
+        if settings.openalex_api_key:
+            child_env['OPENALEX_API_KEY'] = settings.openalex_api_key
+        if settings.openalex_mailto:
+            child_env['OPENALEX_MAILTO'] = settings.openalex_mailto
         completed = subprocess.run(
             command,
             capture_output=True,
             text=True,
             timeout=self.source_timeouts[source],
             check=False,
+            env=child_env,
         )
         if completed.returncode != 0:
             detail = (completed.stderr or completed.stdout or '').strip()
@@ -691,6 +794,10 @@ class SearchService:
             records = []
             requests = [('selected', list(request.terms), 'selected')]
             requests.extend(
+                ('anchor', [query], 'anchor_{:02d}'.format(index))
+                for index, query in enumerate(request.anchor_queries, 1)
+            )
+            requests.extend(
                 ('extension', [extension], 'extension_{:02d}'.format(index))
                 for index, extension in enumerate(request.extensions, 1)
             )
@@ -727,24 +834,33 @@ class SearchService:
                         paper = deepcopy(record)
                         paper['_retrieval_rank'] = retrieval_rank
                         paper['_query_terms'] = list(terms)
-                        paper['_query_kind'] = 'selected' if kind == 'selected' else 'extension'
+                        paper['_query_kind'] = kind if kind in {'selected', 'anchor'} else 'extension'
                         paper['_retrieval_sources'] = [source]
                         origins = list(paper.get('_origins') or [])
                         origins.append('{}:{}'.format(scope, stem))
                         paper['_origins'] = origins
                         records.append(paper)
 
+            merge_terms = list(request.terms) + list(request.anchor_queries)
             pool = merge_records(
                 records,
                 limit=self.limit,
                 from_year=request.from_year if scope == 'limited' else None,
+                terms=merge_terms,
                 mode=request.mode,
                 min_pool=min_pool_size(),
+                anchor_terms=request.anchor_terms,
+                exclude_terms=request.exclude_terms,
+                require_anchor=request.require_anchor,
             )
             pool.update({
                 'scope': scope,
                 'terms': list(request.terms),
                 'extensions': list(request.extensions),
+                'anchor_queries': list(request.anchor_queries),
+                'anchor_terms': list(request.anchor_terms),
+                'exclude_terms': list(request.exclude_terms),
+                'anchor_required': bool(request.require_anchor),
                 'sources': list(plan.sources),
                 'degraded_sources': [item for item in degradations if item['scope'] == scope],
             })

@@ -19,7 +19,13 @@ from app.answer_validation import read_answer_body
 from app.artifacts import ArtifactStore, RemoteArtifact, save_internal_artifact
 from app.candidates import CandidateService
 from app.config import get_settings
-from app.db import SessionLocal, get_db, initialize_database
+from app.db import (
+    SessionLocal,
+    get_db,
+    initialize_database,
+    retry_db_operation,
+    retry_session_operation,
+)
 from app.models import InviteSession, SkillVersion, Task, TaskAnswer, TaskEvent
 from app.public_access import create_public_session
 from app.queueing import QueueAdapter, QueueEnqueueError, worker_status
@@ -136,8 +142,10 @@ def download_internal_artifact(
 
 @app.get('/api/health')
 def health():
-    with SessionLocal() as db:
-        db.execute(text('select 1'))
+    retry_session_operation(
+        SessionLocal,
+        lambda db: db.execute(text('select 1')),
+    )
     return {'status': 'ok', 'database': 'ok', 'worker': worker_status()}
 
 
@@ -383,8 +391,12 @@ def _prepare_term_candidates(db, task_id, request, session, limiter):
                 'message': '候选术语或命中计数暂不可用，请直接输入学术术语。',
             },
         )
-    db.add(event)
-    db.commit()
+
+    def persist_candidates():
+        db.add(event)
+        db.commit()
+
+    retry_db_operation(db, persist_candidates)
 
 
 def _task_direction_value(task_id, session, db):
@@ -496,11 +508,15 @@ async def answer_task_card(
                 },
                 headers={'Retry-After': '5'},
             ) from None
-    response = task_payload(db, db.get(Task, task.id))
+    response = retry_db_operation(
+        db, lambda: task_payload(db, db.get(Task, task.id))
+    )
     response['job_id'] = result.job_id
     response['state'] = result.state.value
     response['next_card'] = result.next_card.value if result.next_card else None
-    response['card'] = task_payload(db, db.get(Task, task.id))['card']
+    response['card'] = retry_db_operation(
+        db, lambda: task_payload(db, db.get(Task, task.id))['card']
+    )
     return response
 
 

@@ -7,6 +7,9 @@ from pathlib import Path
 from app.qwen import ChatModel
 
 
+SPECIFICITY_HIT_LIMIT = 200_000
+
+
 class CandidateService:
     def __init__(self, model=None, count_runner=None):
         self._model = model
@@ -124,7 +127,10 @@ class CandidateService:
             {**candidate, 'hits': candidate_hits}
             for candidate, candidate_hits in zip(candidates, hits)
         ]
-        valid_hits = [option['hits'] for option in options if option['hits'] is not None]
+        valid_hits = [
+            option['hits'] for option in options
+            if option['hits'] is not None and option['hits'] <= SPECIFICITY_HIT_LIMIT
+        ]
         recommended = max(valid_hits) if valid_hits else None
         recommended_assigned = False
         for option in options:
@@ -136,6 +142,11 @@ class CandidateService:
             preview = option['en'] + '\n' + option['description']
             if option['best_for']:
                 preview += f"\n适合：{option['best_for']}"
+            if hits is not None and hits > SPECIFICITY_HIT_LIMIT:
+                preview += (
+                    '\n范围过宽：命中超过 20 万，单独使用会把跨领域文献带进来；'
+                    '建议搭配方向限定词，且该词不会被标为推荐。'
+                )
             preview += '\n命中数只证明该词有相关文献，不证明检索精准。'
             option['label'] = label
             option['description'] = option['description'] or '由当前研究方向生成的候选术语'

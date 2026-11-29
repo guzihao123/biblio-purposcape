@@ -13,3 +13,9 @@ def isolated_rate_limiter(monkeypatch):
     monkeypatch.setattr('app.queueing.get_rate_limiter', lambda: limiter)
     yield limiter
     app.dependency_overrides.pop(get_rate_limiter, None)
+
+
+@pytest.fixture(autouse=True)
+def offline_fulltext_plan(monkeypatch):
+    monkeypatch.setenv('FULLTEXT_PLAN_NETWORK', 'false')
+    yield

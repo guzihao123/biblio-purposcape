@@ -1003,3 +1003,130 @@ def test_all_modes_relax_partial_query_matches_when_pool_is_too_small(mode):
     assert strict['count'] == 0
     assert relaxed['count'] == 10
     assert all(paper['claim_eligible'] for paper in relaxed['papers'])
+
+
+def _anchor_paper(index, title, abstract, kind='selected'):
+    return {
+        'id': f'fixture:anchor-{index}',
+        'doi': None,
+        'title': title,
+        'abstract': abstract,
+        'year': 2023,
+        'type': 'article',
+        'source': 'openalex',
+        'cited_by_count': 1,
+        'referenced_works': [],
+        '_query_kind': kind,
+        '_query_terms': ['risk assessment'],
+    }
+
+
+def test_merge_records_filters_d_mode_pool_by_direction_anchors():
+    records = [
+        _anchor_paper(1, 'Road traffic accident severity and injury outcomes', 'Crash severity model for traffic accidents.', kind='anchor'),
+        _anchor_paper(2, 'Traffic crash injury severity prediction', 'A road accident analysis.', kind='anchor'),
+        _anchor_paper(3, 'Road traffic injury severity factors', 'Accident severity and road safety.', kind='anchor'),
+        _anchor_paper(4, 'Risk assessment of aflatoxins in food', 'Food contaminant exposure.'),
+        _anchor_paper(5, 'Pesticide residues and bees', 'Ecological risk assessment.'),
+    ]
+
+    result = merge_records(
+        records,
+        limit=10,
+        mode='D',
+        terms=['risk assessment'],
+        anchor_terms=['traffic', 'crash', 'accident'],
+        require_anchor=True,
+    )
+
+    titles = [paper['title'] for paper in result['papers']]
+    assert len(titles) == 3
+    assert all(
+        'traffic' in title.casefold()
+        or 'crash' in title.casefold()
+        or 'accident' in title.casefold()
+        for title in titles
+    )
+
+
+def test_merge_records_rejects_a_pool_with_no_direction_match():
+    from app.search import SearchDirectionMismatch
+
+    records = [
+        _anchor_paper(1, 'Risk assessment of aflatoxins in food', 'Food contaminant exposure.'),
+        _anchor_paper(2, 'Pesticide residues and bees', 'Ecological risk assessment.'),
+        _anchor_paper(3, 'Risk assessment for banking systems', 'Systemic financial risk.'),
+    ]
+
+    with pytest.raises(SearchDirectionMismatch) as exc_info:
+        merge_records(
+            records,
+            limit=10,
+            mode='D',
+            terms=['risk assessment'],
+            anchor_terms=['traffic', 'crash', 'accident'],
+            require_anchor=True,
+        )
+
+    message = str(exc_info.value)
+    assert '检索结果与研究方向不匹配' in message
+    assert '3 篇候选中仅 0 篇' in message
+    assert 'traffic' in message
+
+
+def test_search_request_carries_anchor_fields():
+    request = SearchRequest(
+        terms=['risk assessment'],
+        from_year=None,
+        mode='D',
+        anchor_queries=['traffic accident severity'],
+        anchor_terms=['traffic', 'crash'],
+        require_anchor=True,
+    )
+
+    assert request.anchor_queries == ['traffic accident severity']
+    assert request.anchor_terms == ['traffic', 'crash']
+    assert request.require_anchor is True
+
+
+def test_search_service_merges_anchor_queries_and_filters_off_topic(
+    tmp_path, monkeypatch
+):
+    service = SearchService(output_dir=tmp_path, limit=10)
+    generic = [
+        _anchor_paper(10, 'Risk assessment of aflatoxins in food', 'Food contaminant exposure.'),
+        _anchor_paper(11, 'Pesticide residues and bees', 'Ecological risk assessment.'),
+        _anchor_paper(12, 'Risk assessment for banking systems', 'Systemic financial risk.'),
+    ]
+    anchored = [
+        _anchor_paper(20, 'Road traffic accident severity and injury outcomes', 'Crash severity model.'),
+        _anchor_paper(21, 'Traffic crash injury severity prediction', 'Road accident analysis.'),
+        _anchor_paper(22, 'Road traffic injury severity factors', 'Accident severity and road safety.'),
+    ]
+
+    def fake_retrieve(terms, from_year, output_path, source='openalex'):
+        records = anchored if terms == ['traffic accident severity'] else generic
+        return {'papers': deepcopy(records), 'total_hits': len(records)}, ['fake'] + terms
+
+    monkeypatch.setattr(service, '_retrieve', fake_retrieve)
+    result = service.run(SearchRequest(
+        terms=['risk assessment'],
+        from_year=None,
+        mode='D',
+        anchor_queries=['traffic accident severity'],
+        anchor_terms=['traffic', 'crash', 'accident'],
+        require_anchor=True,
+    ))
+
+    pool = result['limited']
+    assert pool['count'] == 3
+    assert pool['anchor_queries'] == ['traffic accident severity']
+    assert pool['anchor_required'] is True
+    titles = [paper['title'] for paper in pool['papers']]
+    assert all(
+        'traffic' in title.casefold()
+        or 'crash' in title.casefold()
+        or 'accident' in title.casefold()
+        for title in titles
+    )
+    assert all(paper['ref_no'] in {1, 2, 3} for paper in pool['papers'])

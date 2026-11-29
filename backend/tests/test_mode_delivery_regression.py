@@ -52,6 +52,7 @@ def disable_external_delivery(monkeypatch):
     """Prevent the orchestrator from synchronizing artifacts to a remote site."""
     monkeypatch.delenv('QODER_SITES_ORIGIN', raising=False)
     monkeypatch.delenv('WORKER_SHARED_SECRET', raising=False)
+    monkeypatch.setenv('D_REQUIRE_MIN_FIGURES', 'false')
 
 
 def load_fixture(mode):

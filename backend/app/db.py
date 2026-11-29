@@ -1,9 +1,10 @@
 from datetime import datetime, timedelta, timezone
+import time
 from typing import Generator
 from uuid import uuid4
 
 from sqlalchemy import DateTime, create_engine, inspect, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import get_settings
@@ -49,6 +50,76 @@ database_url = normalize_database_url(settings.database_url)
 engine = create_engine(database_url, **engine_kwargs(database_url))
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
+DB_RETRY_ATTEMPTS = 3
+
+# Supavisor/poolers terminate idle or long-lived TLS connections. Every
+# long-lived process must reconnect instead of treating that as a task failure.
+_TRANSIENT_DB_ERROR_MARKERS = (
+    'ssl error',
+    'ssl connection has been closed',
+    'unexpected eof',
+    'consuming input failed',
+    'server closed the connection',
+    'connection was closed',
+    'connection is closed',
+    'connection has been closed',
+    'terminating connection',
+    'connection reset',
+    'broken pipe',
+    'could not receive data',
+    'server conn crashed',
+    'timeout expired',
+    'connection timed out',
+    'database is locked',
+)
+
+
+def is_transient_db_error(error):
+    if not isinstance(error, DBAPIError):
+        return False
+    detail = f'{type(error).__name__}: {error}'.lower()
+    return any(marker in detail for marker in _TRANSIENT_DB_ERROR_MARKERS)
+
+
+def dispose_engine():
+    try:
+        engine.dispose()
+    except Exception:
+        pass
+
+
+def retry_db_pause(attempt):
+    time.sleep(0.5 * (attempt + 1))
+
+
+def retry_db_operation(db, operation, attempts=DB_RETRY_ATTEMPTS):
+    """Reconnect and repeat an operation on an existing session."""
+    for attempt in range(attempts):
+        try:
+            return operation()
+        except DBAPIError as error:
+            if attempt == attempts - 1 or not is_transient_db_error(error):
+                raise
+            try:
+                db.rollback()
+            except Exception:
+                pass
+            dispose_engine()
+            retry_db_pause(attempt)
+
+
+def retry_session_operation(session_factory, operation, attempts=DB_RETRY_ATTEMPTS):
+    """Run an operation in a fresh short session, reconnecting on TLS loss."""
+    for attempt in range(attempts):
+        try:
+            with session_factory() as db:
+                return operation(db)
+        except DBAPIError as error:
+            if attempt == attempts - 1 or not is_transient_db_error(error):
+                raise
+            dispose_engine()
+            retry_db_pause(attempt)
+
 
 def seed_base_skill(bind=engine):
     from app.models import SkillVersion
@@ -76,7 +147,19 @@ def seed_base_skill(bind=engine):
             db.rollback()
 
 
-def initialize_database(bind=engine):
+def initialize_database(bind=engine, attempts=DB_RETRY_ATTEMPTS):
+    for attempt in range(attempts):
+        try:
+            _initialize_database(bind)
+            return
+        except DBAPIError as error:
+            if attempt == attempts - 1 or not is_transient_db_error(error):
+                raise
+            dispose_engine()
+            retry_db_pause(attempt)
+
+
+def _initialize_database(bind=engine):
     from app.models import Base
 
     Base.metadata.create_all(bind=bind)

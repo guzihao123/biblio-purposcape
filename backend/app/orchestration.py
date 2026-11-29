@@ -13,17 +13,31 @@ from pathlib import Path
 
 from app.analysis import AnalysisService
 from app.config import get_settings
+from app.context_bundle import (
+    ContextSnapshot,
+    load_or_build_direction_profile,
+    model_paper_cards,
+    write_context_snapshot,
+)
 from app.db import SessionLocal, engine
 from app.delivery import DeliveryService, DeliveryTask
+from app.fulltext_plan import execute_fulltext_plan, plan_fulltext
+from app.pdf_preflight import preflight_d_reading_pool, preflight_enabled, write_preflight_report
 from app.models import SkillVersion
 from app.policy_search import collect_b_materials
 from app.progress_reporter import report_stage_phase
 from app.qwen import ChatModel
+from app.quality_gates import one_pass_enabled
+from app.rulepack import compile_rule_package, stage_brief
 from app.schemas import CardId, TaskState
+from app.stage_errors import StageInputError
 from app.skill_versions import load_base_config
-from app.search import SearchRequest, SearchService
+from app.search import SearchDirectionMismatch, SearchRequest, SearchService
 from app.sites_store import SitesStorageClient
 from app.writing import STYLE_REFERENCE_FILE, WritingService, WritingTask
+
+
+SKILL_SCRIPT_ROOT = Path(__file__).resolve().parents[2] / 'skill_runtime' / 'scripts'
 
 
 _GAP_COLUMNS = {
@@ -375,10 +389,16 @@ class Orchestrator:
             workspace_root=workspace_root,
             model=model,
             template_overrides=version.content.get('templates'),
+            rule_package=self._rule_package(version),
         )
 
     def _default_delivery_factory(self, workspace_root):
         return DeliveryService(workspace_root=workspace_root)
+
+    @staticmethod
+    def _deliver(delivery, task):
+        rework = getattr(delivery, 'deliver_with_rework', None)
+        return rework(task) if callable(rework) else delivery.deliver(task)
 
     def _default_stats_runner(self, task_dir, terms, from_year):
         script = Path(__file__).resolve().parents[2] / 'skill_runtime' / 'scripts' / 'search_papers.py'
@@ -439,6 +459,84 @@ class Orchestrator:
             return int(value['from_year'])
         offsets = {'A': 3, 'B': 5, 'C': 10}
         return datetime.now(timezone.utc).year - offsets.get(str(choice), 5)
+
+    def _direction_anchors(self, task_dir, direction, mode):
+        empty = {
+            'queries': [],
+            'expanded_queries': [],
+            'match_terms': [],
+            'exclude_terms': [],
+            'profile_hash': '',
+        }
+        if not str(direction or '').strip():
+            return empty
+        try:
+            profile = load_or_build_direction_profile(
+                task_dir, self.model, str(direction), str(mode).upper()
+            )
+        except Exception:
+            return empty
+        return {
+            'queries': list(profile.queries),
+            'expanded_queries': list(profile.expanded_queries),
+            'match_terms': list(profile.match_terms),
+            'exclude_terms': list(profile.exclude_terms),
+            'profile_hash': profile.content_hash,
+        }
+
+    def _log_anchor_plan(self, task_dir, mode, anchors):
+        path = task_dir / 'search_log.md'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists():
+            path.write_text('# Search log\n', encoding='utf-8')
+        if anchors['queries'] and anchors['match_terms']:
+            prefix = (
+                'D 方向锚点已启用：'
+                if str(mode).upper() == 'D'
+                else f'{mode} 方向画像已启用：'
+            )
+            line = (
+                prefix
+                + '检索式='
+                + '；'.join(anchors['queries'])
+                + '；匹配词='
+                + '、'.join(anchors['match_terms'])
+                + (
+                    '；排除词=' + '、'.join(anchors['exclude_terms'])
+                    if anchors.get('exclude_terms') else ''
+                )
+            )
+        elif str(mode).upper() == 'D':
+            line = (
+                'D 方向锚点提取失败：本轮未启用方向匹配门禁，'
+                '请人工核对论文池是否与研究方向一致。'
+            )
+        else:
+            line = f'{mode} 方向画像提取失败：本轮仅使用用户选定术语检索。'
+        with path.open('a', encoding='utf-8') as stream:
+            stream.write('\n- ' + line + '\n')
+
+    def _write_search_plan(self, task_dir, terms, anchors, pools, from_year, mode):
+        queries = list(dict.fromkeys(
+            list(terms)
+            + list(anchors.get('queries') or [])
+            + list(anchors.get('expanded_queries') or [])
+        ))
+        source_plan = pools.get('source_plan') or {}
+        plan = {
+            'selected_terms': list(terms),
+            'anchor_queries': list(anchors.get('queries') or []),
+            'expanded_queries': list(anchors.get('expanded_queries') or []),
+            'queries': queries,
+            'sources': list(source_plan.get('sources') or pools.get('sources') or []),
+            'degraded_sources': list(pools.get('degraded_sources') or []),
+            'from_year': from_year,
+            'mode': mode,
+            'direction_profile_hash': anchors.get('profile_hash') or '',
+        }
+        (task_dir / 'search_plan.json').write_text(
+            json.dumps(plan, ensure_ascii=False, indent=2), encoding='utf-8'
+        )
 
     def _version(self, task):
         last_error = None
@@ -561,6 +659,13 @@ class Orchestrator:
             '.svg': 'image/svg+xml',
         }.get(path.suffix.lower(), 'application/octet-stream')
 
+    def _rule_package(self, version):
+        return compile_rule_package(
+            version.content,
+            str(getattr(version, 'id', 'base')),
+            SKILL_SCRIPT_ROOT,
+        )
+
     def _paper_limit(self, mode):
         defaults = {'A': 12, 'B': 30, 'C': 20, 'D': 12}
         key = 'C' if str(mode).startswith('C') else str(mode).upper()
@@ -573,15 +678,38 @@ class Orchestrator:
         from_year = self._from_year(answers)
         task_dir = self.artifact_root / task.id
         task_dir.mkdir(parents=True, exist_ok=True)
+        direction = str(answers.get('direction', {}).get('direction') or '')
+        anchors = self._direction_anchors(task_dir, direction, mode)
+        if str(mode).upper() == 'D' and not (
+            anchors['queries'] and anchors['match_terms']
+        ):
+            self._log_anchor_plan(task_dir, mode, anchors)
+            if not one_pass_enabled():
+                raise StageInputError(
+                    '无法从研究方向提取检索锚点，本轮未开始检索；'
+                    '请调整方向描述或稍后重试。'
+                )
         report_stage_phase('search', 'retrieve')
-        pools = self.search_factory(task_dir).run(SearchRequest(
-            terms=terms,
-            from_year=from_year,
-            mode=self._search_mode(mode),
-            direction=answers.get('direction', {}).get('direction', ''),
-        ))
+        try:
+            pools = self.search_factory(task_dir).run(SearchRequest(
+                terms=terms,
+                from_year=from_year,
+                mode=self._search_mode(mode),
+                direction=direction,
+                anchor_queries=anchors['queries'],
+                anchor_terms=anchors['match_terms'],
+                exclude_terms=anchors['exclude_terms'],
+                require_anchor=(
+                    str(mode).upper() == 'D'
+                    and bool(anchors['queries'] and anchors['match_terms'])
+                ),
+            ))
+        finally:
+            self._log_anchor_plan(task_dir, mode, anchors)
+        self._write_search_plan(task_dir, terms, anchors, pools, from_year, mode)
         papers = pools['limited']['papers']
         analyzer = self.analysis_factory(self.model)
+        analyzer.rule_brief = stage_brief(self._rule_package(self._version(task)), 'analysis', mode)
 
         analysis_reported = False
 
@@ -611,7 +739,8 @@ class Orchestrator:
             analysis['limited'] = analyze(papers[:analysis_limit])
         (task_dir / 'analysis.json').write_text(json.dumps(analysis, ensure_ascii=False, indent=2), encoding='utf-8')
         report_stage_phase('search', 'stats')
-        stats = self.stats_runner(task_dir, terms, from_year)
+        stats_terms = list(dict.fromkeys(list(terms) + list(anchors['queries'])))
+        stats = self.stats_runner(task_dir, stats_terms, from_year)
         (task_dir / 'stats.json').write_text(json.dumps(stats, ensure_ascii=False, indent=2), encoding='utf-8')
         graph_pools = dict(pools)
         if from_year is None:
@@ -647,14 +776,37 @@ class Orchestrator:
         from_year = self._from_year(answers)
         task_dir = self.artifact_root / task.id
         task_dir.mkdir(parents=True, exist_ok=True)
+        direction = str(answers.get('direction', {}).get('direction') or '')
+        anchors = self._direction_anchors(task_dir, direction, mode)
+        if str(mode).upper() == 'D' and not (
+            anchors['queries'] and anchors['match_terms']
+        ):
+            self._log_anchor_plan(task_dir, mode, anchors)
+            if not one_pass_enabled():
+                raise StageInputError(
+                    '无法从研究方向提取检索锚点，本轮未开始检索；'
+                    '请调整方向描述或稍后重试。'
+                )
         report_stage_phase('recover_generate', 'retrieve')
-        pools = self.search_factory(task_dir).run(SearchRequest(
-            terms=terms,
-            from_year=from_year,
-            mode=self._search_mode(mode),
-            direction=answers.get('direction', {}).get('direction', ''),
-        ))
+        try:
+            pools = self.search_factory(task_dir).run(SearchRequest(
+                terms=terms,
+                from_year=from_year,
+                mode=self._search_mode(mode),
+                direction=direction,
+                anchor_queries=anchors['queries'],
+                anchor_terms=anchors['match_terms'],
+                exclude_terms=anchors['exclude_terms'],
+                require_anchor=(
+                    str(mode).upper() == 'D'
+                    and bool(anchors['queries'] and anchors['match_terms'])
+                ),
+            ))
+        finally:
+            self._log_anchor_plan(task_dir, mode, anchors)
+        self._write_search_plan(task_dir, terms, anchors, pools, from_year, mode)
         analyzer = self.analysis_factory(self.model)
+        analyzer.rule_brief = stage_brief(self._rule_package(self._version(task)), 'analysis', mode)
 
         def analyze(paper_pool):
             workers = max(1, int(os.environ.get('ANALYSIS_CONCURRENCY', '1')))
@@ -673,7 +825,8 @@ class Orchestrator:
             analysis['limited'] = analyze(pools['limited']['papers'][:analysis_limit])
         (task_dir / 'analysis.json').write_text(json.dumps(analysis, ensure_ascii=False, indent=2), encoding='utf-8')
         report_stage_phase('recover_generate', 'stats')
-        stats = self.stats_runner(task_dir, terms, from_year)
+        stats_terms = list(dict.fromkeys(list(terms) + list(anchors['queries'])))
+        stats = self.stats_runner(task_dir, stats_terms, from_year)
         (task_dir / 'stats.json').write_text(json.dumps(stats, ensure_ascii=False, indent=2), encoding='utf-8')
         result = self.generate_stage(task, stage_input)
         checkpoint = dict(result.get('checkpoint') or {})
@@ -716,19 +869,55 @@ class Orchestrator:
         if not target_journal:
             match = re.search(r'目标期刊\s*[:：]\s*([^\n]+)', c_material)
             target_journal = match.group(1).strip() if match else ''
+        plan_path = self.artifact_root / task.id / 'search_plan.json'
+        plan = {}
+        if plan_path.is_file():
+            plan = json.loads(plan_path.read_text(encoding='utf-8'))
+        search_overview = {
+            'databases': plan.get('sources') or ['OpenAlex'],
+            'queries': plan.get('queries') or list(dict.fromkeys(
+                plan.get('selected_terms', [])
+                + plan.get('anchor_queries', [])
+                + plan.get('expanded_queries', [])
+            )) or answers.get('terms', {}).get('terms', []),
+            'from_year': plan.get('from_year') if 'from_year' in plan else self._from_year(answers),
+            'pool_count': len(papers),
+            'degraded_sources': plan.get('degraded_sources') or [],
+        }
+        paper_cards, _ = model_paper_cards(papers)
+        fulltext_results = []
+        fulltext_path = self.artifact_root / task.id / 'fulltext_results.json'
+        if fulltext_path.is_file():
+            fulltext_results = json.loads(fulltext_path.read_text(encoding='utf-8'))
+        direction_profile = {}
+        profile_path = self.artifact_root / task.id / 'direction_profile.json'
+        if profile_path.is_file():
+            direction_profile = json.loads(profile_path.read_text(encoding='utf-8')).get('profile') or {}
+        allowed_reading_refs = []
+        allowed_path = self.artifact_root / task.id / 'allowed_reading_refs.json'
+        if allowed_path.is_file():
+            try:
+                allowed_reading_refs = [
+                    int(ref) for ref in json.loads(allowed_path.read_text(encoding='utf-8'))
+                    if int(ref) > 0
+                ]
+            except (TypeError, ValueError, json.JSONDecodeError):
+                allowed_reading_refs = []
+        else:
+            allowed_reading_refs = [
+                int(item.get('ref_no'))
+                for item in fulltext_results
+                if item.get('ref_no')
+            ]
         return WritingTask(
             id=task_id or task.id,
             mode=mode,
             direction=answers.get('direction', {}).get('direction', ''),
             papers=papers,
+            paper_cards=paper_cards,
             component_data=None,
             analysis=analysis,
-            search_overview={
-                'databases': ['OpenAlex'],
-                'queries': answers.get('terms', {}).get('terms', []),
-                'from_year': self._from_year(answers),
-                'pool_count': len(papers),
-            },
+            search_overview=search_overview,
             project=project,
             user_results=c_material,
             c_info_route=c_info_route,
@@ -741,6 +930,9 @@ class Orchestrator:
                 else str(answers.get('mode', {}).get('team_context') or '').strip()
             ),
             materials=list(materials or []),
+            fulltext_results=fulltext_results,
+            direction_profile=direction_profile,
+            allowed_reading_refs=allowed_reading_refs,
             custom_purpose=answers.get('mode', {}).get('custom', ''),
         )
 
@@ -777,7 +969,7 @@ class Orchestrator:
                 search_log=(task_dir / 'search_log.md').read_text(encoding='utf-8') if (task_dir / 'search_log.md').exists() else '',
                 requirements=[],
             )
-            self.delivery_factory(self.artifact_root).deliver(delivery_task)
+            self._deliver(self.delivery_factory(self.artifact_root), delivery_task)
             candidates = sorted(subtask_dir.glob('*.docx'))
             if not candidates:
                 return None
@@ -813,7 +1005,7 @@ class Orchestrator:
                 search_log=(task_dir / 'search_log.md').read_text(encoding='utf-8') if (task_dir / 'search_log.md').exists() else '',
                 requirements=[{'requirement': f'{mode} 独立复核', 'location': 'verify_report.txt', 'passed': True}],
             )
-            deliveries[mode] = self.delivery_factory(self.artifact_root).deliver(delivery_task)
+            deliveries[mode] = self._deliver(self.delivery_factory(self.artifact_root), delivery_task)
 
         citation_maps = {}
         for mode in ('C1', 'C2'):
@@ -949,7 +1141,9 @@ class Orchestrator:
                 },
             ],
         )
-        combined_delivery = self.delivery_factory(self.artifact_root).deliver(combined)
+        combined_delivery = self._deliver(
+            self.delivery_factory(self.artifact_root), combined
+        )
         deliveries['combined'] = combined_delivery
         clean = can_combine and all(result.clean for result in deliveries.values())
         failures.extend(combined_delivery.failures)
@@ -977,10 +1171,85 @@ class Orchestrator:
         task_dir = self.artifact_root / task.id
         rehydrated = self._rehydrate_task_artifacts(task_dir)
         papers = json.loads((task_dir / 'papers.json').read_text(encoding='utf-8'))['papers']
-        papers = papers[:self._paper_limit(mode if mode != 'C1+C2' else 'C')]
         analysis_document = json.loads((task_dir / 'analysis.json').read_text(encoding='utf-8')) if (task_dir / 'analysis.json').exists() else {}
         analysis = analysis_document.get('limited', analysis_document.get('all', analysis_document))
         version = self._version(task)
+        search_plan = {}
+        if (task_dir / 'search_plan.json').exists():
+            search_plan = json.loads((task_dir / 'search_plan.json').read_text(encoding='utf-8'))
+        papers_all_document = {}
+        if (task_dir / 'papers_all.json').exists():
+            papers_all_document = json.loads((task_dir / 'papers_all.json').read_text(encoding='utf-8'))
+        direction_profile = None
+        if (task_dir / 'direction_profile.json').exists():
+            direction_profile = json.loads(
+                (task_dir / 'direction_profile.json').read_text(encoding='utf-8')
+            ).get('profile')
+        plan_mode = 'C2' if mode == 'C1+C2' else mode
+        allowed_reading_refs = []
+        if plan_mode == 'D' and preflight_enabled():
+            reachable, probes = preflight_d_reading_pool(papers, target=7)
+            allowed_reading_refs = reachable[:7]
+            enforced = len(allowed_reading_refs) >= 3
+            write_preflight_report(
+                task_dir, allowed_reading_refs, probes, enforced=enforced,
+            )
+            if enforced:
+                (task_dir / 'allowed_reading_refs.json').write_text(
+                    json.dumps(allowed_reading_refs, ensure_ascii=False, indent=2),
+                    encoding='utf-8',
+                )
+            else:
+                allowed_reading_refs = []
+        fulltext_plan = plan_fulltext(
+            plan_mode,
+            papers,
+            analysis,
+            target_journal=str(answers.get('mode', {}).get('target_journal') or ''),
+            project_draft=str(answers.get('mode', {}).get('project_draft') or ''),
+            refs=allowed_reading_refs or None,
+        )
+        fulltext_results = execute_fulltext_plan(fulltext_plan, task_dir)
+        fulltext_summaries = [
+            {
+                'ref_no': result.ref_no,
+                'purpose': result.purpose,
+                'reading_depth': result.depth,
+                'version': result.version,
+                'data_availability': result.data_availability,
+                'non_claim_slots': result.non_claim_slots,
+                'source_url': result.source_url,
+                'failures': result.failures,
+                'excerpts': result.excerpts,
+            }
+            for result in fulltext_results
+        ]
+        (task_dir / 'fulltext_results.json').write_text(
+            json.dumps(fulltext_summaries, ensure_ascii=False, indent=2, default=str),
+            encoding='utf-8',
+        )
+        write_context_snapshot(
+            ContextSnapshot(
+                task_id=task.id,
+                version_id=str(getattr(version, 'id', 'base')),
+                answers=answers,
+                direction_profile=direction_profile,
+                search_plan=search_plan,
+                papers_all=list(papers_all_document.get('papers') or []),
+                papers=papers,
+                analysis=analysis,
+                materials=[],
+                fulltext_results=fulltext_summaries,
+                artifacts={
+                    'papers': str(task_dir / 'papers.json'),
+                    'analysis': str(task_dir / 'analysis.json'),
+                    'fulltext_results': str(task_dir / 'fulltext_results.json'),
+                    'pdf_preflight': str(task_dir / 'pdf_preflight.json'),
+                    'allowed_reading_refs': str(task_dir / 'allowed_reading_refs.json'),
+                },
+            ),
+            task_dir,
+        )
         ledger = _requirements_ledger_text(answers)
         if ledger is not None:
             (task_dir / REQUIREMENTS_LEDGER_FILE).write_text(ledger, encoding='utf-8')
@@ -1011,6 +1280,29 @@ class Orchestrator:
         )
         writing = self.writing_factory(self.artifact_root, self.model, version)
         written = writing.produce(writing_task)
+        repair_kinds = {
+            'component_rework', 'body_rework', 'citation_repair',
+            'component_evidence_repaired', 'evidence_backfill', 'evidence_repair',
+            'c1_body_rebuilt', 'c2_body_rebuilt', 'a_body_rebuilt',
+            'd_body_rebuilt', 'b_body_repaired', 'd_components_repaired',
+        }
+        repair_events = [
+            {
+                'issue': event.kind,
+                'stage': event.payload.get('stage', 'writing'),
+                'status': 'repaired',
+                'attempts': [event.payload],
+                'level': 0,
+                'policy': '本地确定性修复；证据类只替换为摘要原句或删除',
+            }
+            for event in writing_task.events
+            if event.kind in repair_kinds
+        ]
+        if repair_events:
+            (task_dir / 'repair_receipt.json').write_text(
+                json.dumps(repair_events, ensure_ascii=False, indent=2),
+                encoding='utf-8',
+            )
         body = written.body_path.read_text(encoding='utf-8')
         components = getattr(getattr(written, 'components', None), 'data', {})
         if (task_dir / 'stats.json').exists() and 'stats' not in components:
@@ -1054,7 +1346,7 @@ class Orchestrator:
                     'location': written.body_path.name,
                     'passed': True,
                 })
-        delivered = self.delivery_factory(self.artifact_root).deliver(delivery_task)
+        delivered = self._deliver(self.delivery_factory(self.artifact_root), delivery_task)
         report_stage_phase('generate', 'upload')
         synced = self._sync_artifacts(task_dir)
         warnings = list(delivered.warnings) + rejected_materials
@@ -1066,12 +1358,31 @@ class Orchestrator:
             'storage_synced': synced,
             'artifacts_rehydrated': rehydrated,
         }
+        gate = getattr(delivered, 'gate', None)
+        if gate is not None:
+            checkpoint['gate'] = {
+                'status': gate.status,
+                'code': gate.code,
+                'attempts': len(getattr(delivered, 'rework_attempts', []) or []),
+            }
         if writing_mode == 'B':
             checkpoint['materials'] = {'accepted': len(materials), 'rejected': rejected_materials}
+        topic_hard = any(
+            str(failure).startswith('D主题一致性')
+            for failure in delivered.failures
+        )
         return {
-            'state': TaskState.DONE.value,
+            'state': TaskState.ERROR.value if topic_hard else TaskState.DONE.value,
             'next_card': None,
-            'message': '交付文件已生成；请查看交付文件' if delivered.clean else '交付文件已生成，但仍有需要修订或人工核对的项目',
+            'message': (
+                'D PPT 主题一致性未通过，已阻断交付；请查看主题检查报告'
+                if topic_hard
+                else (
+                    '交付文件已生成；请查看交付文件'
+                    if delivered.clean
+                    else '交付文件已生成，但仍有需要注意的项目；请查看失败报告'
+                )
+            ),
             'checkpoint': {
                 **checkpoint,
                 'requirements_ledger': REQUIREMENTS_LEDGER_FILE if ledger is not None else None,

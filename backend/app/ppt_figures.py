@@ -18,7 +18,9 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -841,6 +843,13 @@ def _figures_from_jats(source_path, ref_no, figure_dir, service, attempt):
     return assets, failures
 
 
+def _log_depth(value):
+    text = str(value or '仅摘要')
+    if text == '已读全文':
+        return '已提取全文（取图）'
+    return text
+
+
 def _write_log(output_dir, bundle):
     log_path = Path(output_dir) / "figure_acquisition_log.md"
     lines = [
@@ -861,7 +870,7 @@ def _write_log(output_dir, bundle):
                 ref=attempt.get("ref_no", "?"),
                 url=attempt.get("source_url") or attempt.get("oa_url") or "未提供 OA 链接",
                 version=attempt.get("version") or "未确认",
-                depth=attempt.get("depth") or "仅摘要",
+                depth=_log_depth(attempt.get("depth")),
                 count=len(assets),
                 status=attempt.get("status") or "未获取",
             )
@@ -871,7 +880,7 @@ def _write_log(output_dir, bundle):
         lines.append(f"### [{attempt.get('ref_no')}] {attempt.get('title') or '(untitled)'}")
         lines.append(f"- OA 链接：{attempt.get('oa_url') or '未提供'}")
         lines.append(f"- 实际版本：{attempt.get('version') or '未确认'}")
-        lines.append(f"- 阅读深度：{attempt.get('depth') or '仅摘要'}")
+        lines.append(f"- 阅读深度：{_log_depth(attempt.get('depth'))}")
         lines.append(f"- 定位/下载：{attempt.get('status') or '未获取'}")
         if attempt.get("pdf_backend"):
             lines.append(f"- PDF 后端：{attempt['pdf_backend']}")
@@ -990,6 +999,7 @@ def prepare_d_figures(
     allow_network=True,
     local_pdfs=None,
     allow_doi_fallback=False,
+    deadline=None,
 ):
     """Acquire figures for the D reading set, returning a planning bundle.
 
@@ -1028,8 +1038,15 @@ def prepare_d_figures(
         return bundle
 
     if service is None:
-        service = FullTextService(output_dir=output_dir)
+        try:
+            download_timeout = float(os.environ.get('D_FIGURE_REF_TIMEOUT_SECONDS', '150'))
+        except ValueError:
+            download_timeout = 150.0
+        service = FullTextService(output_dir=output_dir, download_timeout=download_timeout)
     for ref in refs:
+        if deadline is not None and time.monotonic() >= deadline:
+            _write_log(output_dir, bundle)
+            break
         paper = paper_by_ref.get(ref, {})
         attempt = {
             "ref_no": ref,
@@ -1133,11 +1150,16 @@ def prepare_d_figures(
         if assets:
             attempt["status"] = f"已取得 {len(assets)} 张原图"
             bundle.assets.extend(assets)
+            if len(bundle.assets) >= 2:
+                bundle.attempts.append(attempt)
+                break
         else:
             attempt["status"] = "已定位全文但未取得可嵌入原图"
         bundle.attempts.append(attempt)
     if len(bundle.assets) < 2:
         for attempt in bundle.attempts:
+            if deadline is not None and time.monotonic() >= deadline:
+                break
             source_path = attempt.get('source_path')
             if not source_path or not Path(source_path).is_file():
                 continue
@@ -1160,6 +1182,81 @@ def prepare_d_figures(
                 break
     _write_log(output_dir, bundle)
     return bundle
+
+
+class DFigureGateError(RuntimeError):
+    def __init__(self, available, required, attempts):
+        self.available = available
+        self.required = required
+        self.attempts = attempts
+        super().__init__(
+            f"D PPT 需要至少 {required} 张原图，实际仅取得 {available} 张"
+        )
+
+
+def prepare_d_figures_with_retry(papers, reading_cards, output_dir, rounds=2, **kwargs):
+    """Prefetch every reading card independently; never stop after the first hit."""
+    output_dir = Path(output_dir)
+    papers = list(papers or [])
+    by_ref = {int(p.get('ref_no') or p.get('ref') or 0): p for p in papers}
+    cards = list(reading_cards or [])
+    refs = []
+    for card in cards:
+        try:
+            ref = int(card.get('ref'))
+        except (TypeError, ValueError):
+            continue
+        if ref and ref in by_ref and ref not in refs:
+            refs.append(ref)
+    if not refs:
+        return prepare_d_figures(
+            papers, cards, output_dir, max_refs=5, allow_doi_fallback=True,
+        )
+
+    try:
+        workers = int(os.environ.get('D_FIGURE_WORKERS', '3'))
+    except ValueError:
+        workers = 3
+    workers = min(3, max(1, workers))
+    try:
+        per_ref_timeout = float(os.environ.get('D_FIGURE_REF_TIMEOUT_SECONDS', '150'))
+    except ValueError:
+        per_ref_timeout = 150.0
+
+    merged = FigureBundle()
+    pending = list(refs)
+    for _attempt in range(max(1, rounds)):
+        if not pending:
+            break
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {
+                pool.submit(
+                    prepare_d_figures,
+                    [by_ref[ref]],
+                    [card for card in cards if int(card.get('ref') or 0) == ref],
+                    output_dir,
+                    include_supporting=False,
+                    max_refs=1,
+                    allow_doi_fallback=True,
+                    deadline=time.monotonic() + per_ref_timeout,
+                ): ref
+                for ref in pending
+            }
+            for future, ref in futures.items():
+                try:
+                    bundle = future.result()
+                except Exception:
+                    bundle = FigureBundle()
+                merged.assets.extend(bundle.assets)
+                merged.attempts.extend(bundle.attempts)
+        pending = [
+            ref for ref in refs
+            if not any(asset.ref_no == ref for asset in merged.assets)
+        ]
+        if not pending:
+            break
+    _write_log(output_dir, merged)
+    return merged
 
 
 def _find_slide(slides, predicate):

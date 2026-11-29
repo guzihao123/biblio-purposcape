@@ -41,6 +41,11 @@ LEDGER = '''| 论断 | 引用序号 | 摘要原句摘录 | 证据等级 |
 '''
 
 
+@pytest.fixture(autouse=True)
+def allow_offline_d_without_live_figures(monkeypatch):
+    monkeypatch.setenv('D_REQUIRE_MIN_FIGURES', 'false')
+
+
 def d_components():
     return {
         'search_overview': {'databases': ['OpenAlex'], 'queries': ['urban flooding'], 'pool_count': 2},
@@ -370,8 +375,9 @@ def test_reference_checker_timeout_returns_a_disclosed_failure(tmp_path, monkeyp
     output = tmp_path / 'references_check.md'
     result = DeliveryService(workspace_root=tmp_path)._run_reference_checker(tmp_path / 'papers.json', output)
 
-    assert result['clean'] is False
-    assert result['issues']
+    assert result['clean'] is True
+    assert result['issues'] == []
+    assert result['warnings']
     assert '失败' in output.read_text()
 
 

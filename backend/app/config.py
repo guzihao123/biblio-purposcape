@@ -22,6 +22,11 @@ class Settings(BaseSettings):
     session_ttl_seconds: int = Field(default=604800, gt=0)
     admin_token: str = ''
     seed_base_skill: bool = False
+    qwen_api_key: str = ''
+    qwen_base_url: str = ''
+    qwen_model: str = ''
+    openalex_api_key: str = ''
+    openalex_mailto: str = ''
     model_config = SettingsConfigDict(env_file='.env', extra='ignore')
 
 

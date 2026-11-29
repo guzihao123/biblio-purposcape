@@ -28,6 +28,7 @@ BASE_VERSION_ROOT = Path(__file__).resolve().parents[2] / 'skill_runtime' / 'ver
 
 def load_base_config():
     template_root = BASE_VERSION_ROOT.parents[1] / 'templates'
+    reference_root = BASE_VERSION_ROOT.parents[1] / 'references'
     template_files = {
         'A': 'A_调研报告骨架.md',
         'A_DIALOGUE': 'A_对话选题骨架.md',
@@ -37,13 +38,31 @@ def load_base_config():
         'D': 'D_主题调研骨架.md',
         'E': 'A_调研报告骨架.md',
     }
+    document_files = {
+        'SKILL.md': 'SKILL.md',
+        'modes.md': 'modes.md',
+        'visualizations.md': 'visualizations.md',
+        'gbt7714.md': 'gbt7714.md',
+    }
+    manifest = json.loads(
+        (BASE_VERSION_ROOT / 'source_manifest.json').read_text(encoding='utf-8')
+    )
     return {
+        'rule_profile': 'full',
         'cards': json.loads((BASE_VERSION_ROOT / 'cards.yaml').read_text(encoding='utf-8')),
         'modes': json.loads((BASE_VERSION_ROOT / 'modes.yaml').read_text(encoding='utf-8')),
         'visual': json.loads((BASE_VERSION_ROOT / 'visual.json').read_text(encoding='utf-8')),
         'templates': {
             mode: (template_root / filename).read_text(encoding='utf-8')
             for mode, filename in template_files.items()
+        },
+        'documents': {
+            key: (reference_root / filename).read_text(encoding='utf-8')
+            for key, filename in document_files.items()
+        },
+        'script_manifest': {
+            **manifest.get('documents', {}),
+            **manifest.get('scripts', {}),
         },
     }
 
@@ -73,6 +92,15 @@ def _validate(content):
         raise SkillVersionError('adjustment continue veto is locked')
     if cards.get('delivery', {}).get('last_confirmation') is not True:
         raise SkillVersionError('delivery must remain the last confirmation')
+    if content.get('rule_profile') == 'full':
+        documents = content.get('documents')
+        scripts = content.get('script_manifest')
+        if not isinstance(documents, dict) or not {
+            'SKILL.md', 'modes.md', 'visualizations.md', 'gbt7714.md'
+        } <= set(documents):
+            raise SkillVersionError('full rule profile requires complete source documents')
+        if not isinstance(scripts, dict) or not scripts.get('scripts/verify_delivery.py'):
+            raise SkillVersionError('full rule profile requires a script manifest')
 
 
 class SkillVersionService:

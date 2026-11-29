@@ -310,11 +310,12 @@ def _parse_relation(item, available):
 class AnalysisService:
     """Run small-batch model calls and drop every unsupported model assertion."""
 
-    def __init__(self, model, batch_size=10, deadline=None):
+    def __init__(self, model, batch_size=10, deadline=None, rule_brief=''):
         if type(batch_size) is not int or not 1 <= batch_size <= 10:
             raise ValueError('batch_size must be an integer between 1 and 10')
         self.model = model
         self.batch_size = batch_size
+        self.rule_brief = str(rule_brief or '').strip()
         if deadline is not None:
             self.deadline = deadline
         else:
@@ -324,16 +325,20 @@ class AnalysisService:
     def _expired(self):
         return self.deadline is not None and time.monotonic() >= self.deadline
 
+    def _prompt(self, system_prompt):
+        return f'{system_prompt}\n\n阶段规则：\n{self.rule_brief}' if self.rule_brief else system_prompt
+
     def _complete(self, system_prompt, batch):
-        return self.model.complete_json(system_prompt, {'papers': batch})
+        return self.model.complete_json(self._prompt(system_prompt), {'papers': batch})
 
     def _structured(self, system_prompt, payload, *keys):
         # Thinking-disabled responses occasionally omit a top-level list; retry once
         # before degrading to an honestly empty result rather than failing the stage.
+        prompt = self._prompt(system_prompt)
         for _ in range(2):
             if self._expired():
                 break
-            response = self.model.complete_json(system_prompt, payload)
+            response = self.model.complete_json(prompt, payload)
             if isinstance(response, dict) and all(
                 isinstance(response.get(key), list) for key in keys
             ):

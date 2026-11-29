@@ -60,18 +60,21 @@ class TaskProgressReporter:
 
     def update(self, phase: str, message: str, percent: int) -> None:
         try:
-            from app.db import SessionLocal
+            from app.db import SessionLocal, retry_session_operation
 
             factory = self._session_factory or SessionLocal
             safe_message = redact_sensitive_text(str(message or ''))[:MAX_MESSAGE_LENGTH]
             safe_percent = max(0, min(100, int(percent)))
-            with factory() as db:
+
+            def write(db):
                 progress = db.get(TaskProgress, self.task_id)
                 if progress is None:
                     return
                 progress.message = safe_message
                 progress.percent = safe_percent
                 db.commit()
+
+            retry_session_operation(factory, write)
         except Exception:
             # Progress is advisory. Never leak a database diagnostic into the
             # stage result or convert a reporting failure into a task failure.

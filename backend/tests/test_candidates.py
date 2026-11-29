@@ -149,3 +149,33 @@ def test_terms_card_reads_latest_generated_candidates():
         assert len(card['options']) == 4
         assert card['options'][0]['label'] == '城市内涝（命中 1200）'
         assert card['options'][0]['value'] == 'urban flooding'
+
+
+class BroadModel:
+    def complete_json(self, system_prompt, payload):
+        return {
+            'candidates': [
+                {'zh': '综合风险评估', 'en': 'risk assessment', 'description': '泛化评估框架', 'best_for': '范围过宽'},
+                {'zh': '道路交通事故', 'en': 'road traffic accident', 'description': '交通场景限定', 'best_for': '领域锚定'},
+            ]
+        }
+
+
+def test_generic_terms_are_not_recommended_over_direction_specific_terms():
+    hits = {'risk assessment': 1_373_068, 'road traffic accident': 20_000}
+    options = CandidateService(model=BroadModel(), count_runner=lambda q: hits[q]).generate(
+        '道路交通事故严重程度致因识别与风险评估研究', 'D'
+    )
+
+    recommended = [option for option in options if '推荐' in option['label']]
+    assert len(recommended) == 1
+    assert recommended[0]['value'] == 'road traffic accident'
+    assert '范围过宽' in options[0]['preview']
+    assert '推荐' not in options[0]['label']
+
+
+def test_no_recommendation_when_every_candidate_is_oversized():
+    hits = {'risk assessment': 1_373_068, 'road traffic accident': 300_000}
+    options = CandidateService(model=BroadModel(), count_runner=lambda q: hits[q]).generate('风险评估', 'D')
+
+    assert all('推荐' not in option['label'] for option in options)

@@ -6,7 +6,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.analysis import verbatim_quote
+from app.c_blueprint import validate_c_blueprint
+from app.d_blueprint import build_d_blueprint
+from app.mode_blueprint import validate_mode_blueprint
 from app.progress_reporter import report_stage_phase
+from app.rulepack import stage_brief
 
 
 BODY_FILES = {
@@ -199,7 +203,7 @@ COMPONENT_SCHEMAS = {
         '新增字段不得引入文献比较表与研究空白表之外的 [n]，引用只用可审计编号'
     ),
     'D': (
-        '{"progress":[{"direction":"…","summary":"…"}],'
+        '{"progress":[{"direction":"…","summary":"…","refs":[1]}],'
         '"method_comparison":[{"family":"数据获取方法族","technique":"具体技术","data":"…",'
         '"strength":"…","limitation":"…","refs":[1]}],'
         '"reading_cards":[{"ref":1,"title":"…","reason":"…","research_question":"…","data":"…",'
@@ -208,8 +212,11 @@ COMPONENT_SCHEMAS = {
         '"discussion_questions":["…"]}；reading_cards 3–5 张。'
         '中文化硬性要求：所有面向页面的展示字段必须用简体中文概括；论文题目与数据集专名可保留英文，'
         '英文术语在中文后用括号注明（如：多智能体协同（multi-agent））。'
+        'progress 与 method_comparison 每行必须给出实际引用编号 refs（来自论文池，不得留空或编造）；'
         'method_comparison 的 technique≤24 字、strength≤24 字、limitation≤24 字、data≤30 字，均为中文短句，禁止整句摘抄英文摘要；'
         'reading_cards 的 research_question/data/method/findings/limitations/team_relevance/reason 各≤40 字中文短句；'
+        'PPT 单页文本预算：progress.direction≤18 字、reading_cards.title≤45 字、ranking.topic≤26 字、'
+        '表格单元格每格≤30 字、页面结论式标题≤28 字；超出会被截断，不得把长段摘要直接塞进页面字段；'
         'progress.summary≤80 字中文；ranking.reason≤80 字、risk≤40 字中文；discussion_questions 用中文。'
     ),
     'E': (
@@ -236,6 +243,7 @@ class WritingTask:
     mode: str
     direction: str
     papers: list
+    paper_cards: list = None
     component_data: dict = None
     analysis: dict = field(default_factory=dict)
     search_overview: dict = field(default_factory=dict)
@@ -247,6 +255,9 @@ class WritingTask:
     project_draft: str = ''
     project_input_path: str = 'direction'
     materials: list = field(default_factory=list)
+    fulltext_results: list = field(default_factory=list)
+    direction_profile: dict = field(default_factory=dict)
+    allowed_reading_refs: list = field(default_factory=list)
     custom_purpose: str = ''
     last_body_text: str = ''
     events: list = field(default_factory=list)
@@ -899,6 +910,24 @@ def _repair_d_components(data, papers):
         })
         index += 1
     repaired['reading_cards'] = cards[:5]
+    valid_refs = {
+        int(paper['ref_no'])
+        for paper in papers
+        if str(paper.get('ref_no', '')).isdigit()
+    }
+    for key in ('progress', 'method_comparison'):
+        for row in repaired.get(key) or []:
+            if not isinstance(row, dict):
+                continue
+            cleaned = []
+            for value in row.get('refs') or []:
+                try:
+                    number = int(value)
+                except (TypeError, ValueError):
+                    continue
+                if number in valid_refs and number not in cleaned:
+                    cleaned.append(number)
+            row['refs'] = cleaned
     if not repaired.get('ranking'):
         repaired['ranking'] = [
             {
@@ -3091,12 +3120,28 @@ def _release_body(task, components, last_result, last_error, errors):
     return BodyOutput(text=note + text, evidence=evidence)
 
 
+def _model_papers(task):
+    if task.paper_cards and len(task.papers) > 12:
+        return task.paper_cards
+    return task.papers
+
+
 class WritingService:
-    def __init__(self, workspace_root, model=None, template_root=None, template_overrides=None):
+    def __init__(self, workspace_root, model=None, template_root=None, template_overrides=None, rule_package=None):
         self.workspace_root = Path(workspace_root)
         self.model = model
         self.template_root = Path(template_root) if template_root is not None else DEFAULT_TEMPLATE_ROOT
         self.template_overrides = template_overrides
+        self.rule_package = rule_package
+
+    def _rule_brief(self, stage, mode):
+        if self.rule_package is None:
+            return ''
+        return stage_brief(self.rule_package, stage, mode)
+
+    def _rule_text(self, stage, mode):
+        brief = self._rule_brief(stage, mode)
+        return f'\n\n阶段规则：\n{brief}' if brief else ''
 
     def _mode_template(self, mode):
         if self.template_overrides is not None:
@@ -3119,8 +3164,9 @@ class WritingService:
             'mode_template': self._mode_template(task.mode.upper()),
             'components_schema': COMPONENT_SCHEMAS.get(task.mode.upper(), ''),
             'direction': task.direction,
-            'papers': task.papers,
+            'papers': _model_papers(task),
             'analysis': task.analysis,
+            'fulltext_results': list(task.fulltext_results or []),
             'search_overview': task.search_overview,
             'project': task.project,
             'user_results': task.user_results,
@@ -3131,6 +3177,8 @@ class WritingService:
             'style_reference_note': _style_reference_note(task),
             'team_context': task.team_context,
             'custom_purpose': task.custom_purpose,
+            'rule_brief': self._rule_brief('components', task.mode),
+            'allowed_reading_refs': list(task.allowed_reading_refs or []),
         }
         if rework_feedback:
             payload['rework_feedback'] = rework_feedback
@@ -3161,7 +3209,13 @@ class WritingService:
             + (B_PROJECT_GENERATION_RULE if task.mode.upper() == 'B' else '')
             + (B_DRAFT_RULE if task.mode.upper() == 'B' and task.project_draft else '')
             + (B_MATERIAL_RULE if task.mode.upper() == 'B' and task.materials else '')
-            + (E_CUSTOM_PURPOSE_RULE if task.mode.upper() == 'E' else ''),
+            + (E_CUSTOM_PURPOSE_RULE if task.mode.upper() == 'E' else '')
+            + (
+                'D 精读页 reading_cards 的 ref 必须来自 allowed_reading_refs；'
+                '若该列表非空，不得选择列表外的论文。'
+                if task.mode.upper() == 'D' else ''
+            )
+            + self._rule_text('components', task.mode),
             payload,
         )
         if not isinstance(response, dict) or not isinstance(response.get('components'), dict):
@@ -3170,6 +3224,67 @@ class WritingService:
 
     def _build_components(self, task, mode):
         _validate_component_shape(task, mode)
+        if mode == 'D':
+            blueprint = build_d_blueprint(
+                task.component_data,
+                task.papers,
+                task.direction_profile,
+                task.allowed_reading_refs,
+            )
+            task_dir = self.workspace_root / task.id
+            task_dir.mkdir(parents=True, exist_ok=True)
+            (task_dir / 'd_blueprint.json').write_text(
+                json.dumps(blueprint.as_dict(), ensure_ascii=False, indent=2),
+                encoding='utf-8',
+            )
+            if blueprint.failures:
+                raise WritingInputError('D 蓝图门禁：' + '；'.join(blueprint.failures[:5]))
+            if blueprint.warnings:
+                task.events.append(WritingEvent(
+                    kind='d_blueprint_warning',
+                    payload={'stage': 'components', 'warnings': blueprint.warnings[:8]},
+                ))
+        elif mode in {'C1', 'C2'}:
+            c_blueprint_failures = validate_c_blueprint(mode, task.component_data, task.papers)
+            task_dir = self.workspace_root / task.id
+            task_dir.mkdir(parents=True, exist_ok=True)
+            (task_dir / 'c_blueprint.json').write_text(
+                json.dumps({
+                    'mode': mode,
+                    'failures': c_blueprint_failures,
+                }, ensure_ascii=False, indent=2),
+                encoding='utf-8',
+            )
+            if c_blueprint_failures:
+                task.events.append(WritingEvent(
+                    kind='c_blueprint_warning',
+                    payload={
+                        'mode': mode,
+                        'stage': 'components',
+                        'failures': c_blueprint_failures[:8],
+                    },
+                ))
+        elif mode in {'A', 'A_DIALOGUE', 'B', 'E'}:
+            mode_failures = validate_mode_blueprint(mode, task.component_data, task.papers)
+            task_dir = self.workspace_root / task.id
+            task_dir.mkdir(parents=True, exist_ok=True)
+            blueprint_name = f'{mode.lower()}_blueprint.json'
+            (task_dir / blueprint_name).write_text(
+                json.dumps({
+                    'mode': mode,
+                    'failures': mode_failures,
+                }, ensure_ascii=False, indent=2),
+                encoding='utf-8',
+            )
+            if mode_failures:
+                task.events.append(WritingEvent(
+                    kind='mode_blueprint_warning',
+                    payload={
+                        'mode': mode,
+                        'stage': 'components',
+                        'failures': mode_failures[:8],
+                    },
+                ))
         auditor = EvidenceAuditor(task.papers)
         evidence = auditor.audit_data(task.component_data)
         if mode == 'A_DIALOGUE':
@@ -3414,7 +3529,8 @@ class WritingService:
                     + (B_BODY_RULE if task.mode.upper() == 'B' else '')
                     + (B_DRAFT_RULE if task.mode.upper() == 'B' and task.project_draft else '')
                     + (B_MATERIAL_RULE if task.mode.upper() == 'B' and task.materials else '')
-                    + (E_CUSTOM_PURPOSE_RULE if task.mode.upper() == 'E' else ''),
+                    + (E_CUSTOM_PURPOSE_RULE if task.mode.upper() == 'E' else '')
+                    + self._rule_text('body', task.mode),
                     {
                         'stage': 'body',
                         'mode': task.mode,
@@ -3423,8 +3539,9 @@ class WritingService:
                         'components': components.data,
                         'outline': outline_sample.outline,
                         'sample': outline_sample.sample,
-                        'papers': task.papers,
+                        'papers': _model_papers(task),
                         'analysis': task.analysis,
+            'fulltext_results': list(task.fulltext_results or []),
                         'project': task.project,
                         'project_generation_rules': (
                             B_PROJECT_GENERATION_RULE if task.mode.upper() == 'B' else ''
@@ -3451,6 +3568,7 @@ class WritingService:
                         'target_journal': task.target_journal,
                         'style_reference_note': _style_reference_note(task),
                         'team_context': task.team_context,
+                        'rule_brief': self._rule_brief('body', task.mode),
                         'length_target': LENGTH_TARGETS.get(task.mode.upper(), ''),
                         'format_rules': FORMAT_RULES.get(task.mode.upper(), ''),
                         'rework_feedback': context.get('rework_feedback') or '',

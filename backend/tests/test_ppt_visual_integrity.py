@@ -17,6 +17,11 @@ def d_delivery(tmp_path):
     return deliver_mode('D', task, output, tmp_path, form='C')
 
 
+@pytest.fixture(autouse=True)
+def allow_offline_d_without_live_figures(monkeypatch):
+    monkeypatch.setenv('D_REQUIRE_MIN_FIGURES', 'false')
+
+
 def slide_xml(result, page):
     deck = next(path for path in result.artifacts.values() if path.name.endswith('组会汇报.pptx'))
     with zipfile.ZipFile(deck) as archive:
@@ -115,3 +120,23 @@ def test_topic_chart_keeps_all_categories(d_delivery):
             '乳酸化与PD-L1',
             '免疫微环境综述',
         }
+
+
+def test_fit_text_clips_to_box_capacity_and_keeps_short_text():
+    from app.d_deck import _fit_text
+
+    short = '大语言模型文献分析'
+    assert _fit_text(short, 1136, 66, 30) == short
+
+    long_text = '这是一段明显超过文本框容量的大语言模型文献分析说明。' * 8
+    fitted = _fit_text(long_text, 300, 120, 22)
+    assert fitted.endswith('…')
+    assert len(fitted) < len(long_text)
+
+
+def test_ppt_citations_add_abstract_labels_for_b_level_refs():
+    from app.d_deck import _label_abstract_refs
+
+    assert _label_abstract_refs('代表文献 [2][4] 报告了结果。', {2, 4}) == '代表文献 [2][4]（据摘要） 报告了结果。'
+    assert _label_abstract_refs('代表文献 [2][5] 报告了结果。', {2}) == '代表文献 [2][5]（部分据摘要） 报告了结果。'
+    assert _label_abstract_refs('代表文献 [2]（据摘要）报告了结果。', {2}) == '代表文献 [2]（据摘要）报告了结果。'

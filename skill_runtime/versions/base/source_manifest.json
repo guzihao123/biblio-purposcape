@@ -1,0 +1,24 @@
+{
+  "documents": {
+    "SKILL.md": "3c2d84e1e5a65a9cde1183bbe74694be686fc1f7d3066133df3e51bdf3fb477b",
+    "references/gbt7714.md": "e53a775d380551c6d76f3bcde9d61603fa89232c1f7fa66d242fa7c491505673",
+    "references/modes.md": "269aca5c25e9ad745e855a058a4155582db8c6f59c02dccffab3d0062bc3ebe1",
+    "references/visualizations.md": "e0f58cf19c9a940dac6e6be564d420ce2a6ca0ba34f92d521f7abf0538d565f2"
+  },
+  "scripts": {
+    "scripts/search_papers.py": "86df21260b3447a550a15eba09c56bdc3e88203f599c001f9a0b2bd4cb955039",
+    "scripts/oa_pdf.py": "8ea9c51e2ede6406d3611abaa9a54d57e245a4878633d8af8b943a1b0a393115",
+    "scripts/pdf_figures.py": "072e383b21a558dc268113af0b76e78715a64c09a824c916f4db2ba91c8a7480",
+    "scripts/build_dashboard.py": "376e53e6e8dc293b098ae7afbada3dea14bdbcffeeae64ad6950721ac8873e52",
+    "scripts/build_desktop_premium.py": "9029be6dd14d0e290205ff45228c80860636254f80fe16cd8989af47a52b87aa",
+    "scripts/build_static_site.py": "353fd7220a5081401f6c01605c9b0d1b7d53112eb5e5b223cc4cbb304cae531a",
+    "scripts/static_charts.py": "877db9f46103f59ceb7ce57a55eaceab46574c28c7fac12baa8b2e57ee908db2",
+    "scripts/check_layout_rotation.py": "2072842be34052b9355e81eb732377df39bae4623b824ebdf9e5888e432772aa",
+    "scripts/renumber_citations.py": "0ccd8558d16207ba2cd0b6325e51f64ec25e26050430350ed37898bf284e0fa5",
+    "scripts/verify_delivery.py": "6dd22bb7c8bbcd7030fc6ddebf1cd37147b20133f6841a6dd84ba21a84e40f98",
+    "scripts/verify_ppt_delivery.py": "2ec39d0cb4e0050263c5fc039e69a6e77c5a9ed91ce140e782d082e74e89c343",
+    "scripts/verify_references.py": "05b8757453c38929d089176a009d31c60e68a6ea79799670c05b56cc7329245a",
+    "scripts/format_references.py": "00779a942b33948a1e818b39c32f15b0270f4d4a0c8fec19e6b0ce5cf5f73f20",
+    "scripts/pptx_to_text.py": "5839d6730348a0925e43d3b949e27a2ff93839996c843000804350f18492c748"
+  }
+}

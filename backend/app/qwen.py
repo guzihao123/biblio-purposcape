@@ -3,6 +3,7 @@
 import json
 import os
 
+from app.config import get_settings
 from app.recovery import retry_call
 
 try:
@@ -27,7 +28,13 @@ class ChatModel:
     """Small synchronous Qwen adapter; credentials come only from the environment."""
 
     def __init__(self, client=None, model=None, thinking=False, request_timeout=None):
-        self.model = model or os.environ.get('QWEN_MODEL') or 'qwen-plus'
+        settings = get_settings()
+        self.model = (
+            model
+            or os.environ.get('QWEN_MODEL')
+            or settings.qwen_model
+            or 'qwen-plus'
+        )
         self.thinking = thinking
         self.request_timeout = request_timeout if request_timeout is not None else (600 if thinking else 90)
         self.attempts = 1 if self.thinking else (1 if self.request_timeout >= 300 else 4)
@@ -35,8 +42,8 @@ class ChatModel:
             self._client = client
             return
 
-        api_key = os.environ.get('QWEN_API_KEY')
-        base_url = os.environ.get('QWEN_BASE_URL')
+        api_key = os.environ.get('QWEN_API_KEY') or settings.qwen_api_key
+        base_url = os.environ.get('QWEN_BASE_URL') or settings.qwen_base_url
         if not api_key:
             raise RuntimeError('QWEN_API_KEY is required for Qwen analysis')
         if not base_url:

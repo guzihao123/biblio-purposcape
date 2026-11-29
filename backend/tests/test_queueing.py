@@ -364,3 +364,158 @@ def test_finalize_success_retries_a_transient_db_error(monkeypatch):
 
     assert queueing._finalize_success_with_retry('t', 'search', 'h', {}) == {'ok': True}
     assert len(calls) == 2
+
+
+def _ssl_eof_error():
+    from sqlalchemy.exc import OperationalError
+
+    return OperationalError(
+        'SELECT task_answers',
+        {},
+        Exception('consuming input failed: SSL error: unexpected eof while reading'),
+    )
+
+
+def test_run_stage_retries_transient_db_disconnect_before_dispatch(
+    db, task, fake_queue, monkeypatch
+):
+    import app.queueing as queueing
+
+    fake_queue.enqueue_stage(task.id, 'search')
+    original = queueing._stage_input
+    calls = {'n': 0}
+    pauses = []
+
+    def flaky(db, task_id, stage):
+        calls['n'] += 1
+        if calls['n'] == 1:
+            raise _ssl_eof_error()
+        return original(db, task_id, stage)
+
+    monkeypatch.setattr(queueing, '_stage_input', flaky)
+    monkeypatch.setattr(queueing, '_db_retry_pause', pauses.append)
+    monkeypatch.setattr(queueing, '_dispose_engine', lambda: None)
+
+    fake_queue.work_once()
+
+    db.expire_all()
+    finished = db.get(Task, task.id)
+    assert finished.state == TaskState.DASHBOARD_READY.value
+    assert finished.progress.message == '检索与论文池整理完成'
+    assert [event.kind for event in finished.events] == [
+        'queued',
+        'started',
+        'checkpoint',
+        'completed',
+    ]
+    assert calls['n'] == 2
+    assert pauses == [0]
+
+
+def test_enqueue_stage_retries_transient_db_disconnect(task, monkeypatch):
+    import app.queueing as queueing
+
+    original = queueing._stage_input
+    calls = {'n': 0}
+    pauses = []
+
+    def flaky(db, task_id, stage):
+        calls['n'] += 1
+        if calls['n'] == 1:
+            raise _ssl_eof_error()
+        return original(db, task_id, stage)
+
+    monkeypatch.setattr(queueing, '_stage_input', flaky)
+    monkeypatch.setattr(queueing, '_db_retry_pause', pauses.append)
+    monkeypatch.setattr(queueing, '_dispose_engine', lambda: None)
+    monkeypatch.setattr(
+        queueing,
+        'Queue',
+        lambda *args, **kwargs: SimpleNamespace(
+            enqueue=lambda *a, **k: SimpleNamespace(id='fake-job')
+        ),
+    )
+    adapter = QueueAdapter(connection=SimpleNamespace())
+
+    enqueued = adapter.enqueue_stage(task.id, 'search')
+
+    assert enqueued.id == 'fake-job'
+    assert calls['n'] == 2
+    assert pauses == [0]
+
+
+def test_health_reconnects_after_transient_db_disconnect(monkeypatch):
+    from app import db as db_module
+    from app import main as main_module
+
+    real_factory = main_module.SessionLocal
+    calls = {'n': 0}
+
+    class BrokenSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, traceback):
+            return False
+
+        def execute(self, *args, **kwargs):
+            raise _ssl_eof_error()
+
+    def flaky_factory():
+        calls['n'] += 1
+        return BrokenSession() if calls['n'] == 1 else real_factory()
+
+    monkeypatch.setattr(main_module, 'SessionLocal', flaky_factory)
+    monkeypatch.setattr(db_module, 'dispose_engine', lambda: None)
+    monkeypatch.setattr(db_module, 'retry_db_pause', lambda attempt: None)
+
+    response = TestClient(app).get('/api/health')
+
+    assert response.status_code == 200
+    assert response.json()['database'] == 'ok'
+    assert calls['n'] == 2
+
+
+def test_run_stage_marks_failure_when_startup_read_breaks(
+    db, task, fake_queue, monkeypatch
+):
+    import app.queueing as queueing
+
+    fake_queue.enqueue_stage(task.id, 'search')
+
+    def broken(db, task_id, stage):
+        raise _ssl_eof_error()
+
+    monkeypatch.setattr(queueing, '_stage_input', broken)
+    monkeypatch.setattr(queueing, '_db_retry_pause', lambda attempt: None)
+    monkeypatch.setattr(queueing, '_dispose_engine', lambda: None)
+
+    with pytest.raises(StageExecutionError):
+        fake_queue.work_once()
+
+    db.expire_all()
+    failed = db.get(Task, task.id)
+    assert failed.state == TaskState.ERROR.value
+    assert [event.kind for event in failed.events] == ['queued', 'failed']
+    assert failed.progress.stage == 'search'
+
+
+def test_stage_input_error_message_is_visible_to_the_user(
+    db, task, fake_queue, monkeypatch
+):
+    from app.stage_errors import StageInputError
+
+    fake_queue.enqueue_stage(task.id, 'search')
+
+    def reject(task, stage_input):
+        raise StageInputError('检索结果与研究方向不匹配：测试信息')
+
+    monkeypatch.setitem(STAGE_SERVICES, 'search', reject)
+
+    with pytest.raises(StageExecutionError) as exc_info:
+        fake_queue.work_once()
+
+    assert str(exc_info.value) == '检索结果与研究方向不匹配：测试信息'
+    db.expire_all()
+    rejected = db.get(Task, task.id)
+    assert rejected.progress.message == '检索结果与研究方向不匹配：测试信息'

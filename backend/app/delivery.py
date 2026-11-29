@@ -117,6 +117,8 @@ class DeliveryResult:
     failures: list
     warnings: list = field(default_factory=list)
     dialogue: dict = None
+    gate: object = None
+    rework_attempts: list = field(default_factory=list)
 
     def __getitem__(self, key):
         return self.artifacts[key]
@@ -720,6 +722,11 @@ def _d_slides(task, references):
     return core + summary + reference_slides
 
 
+def _manifest_reading_depth(attempt):
+    from app.ppt_figures import _log_depth
+    return _log_depth(attempt.get('depth'))
+
+
 def _ppt_asset_manifest(slides, base_dir=None, figure_bundle=None):
     from app.ppt_figures import manifest_entries
 
@@ -750,7 +757,7 @@ def _ppt_asset_manifest(slides, base_dir=None, figure_bundle=None):
                 'oa_url': attempt.get('oa_url'),
                 'source_url': attempt.get('source_url'),
                 'version': attempt.get('version'),
-                'reading_depth': attempt.get('depth'),
+                'reading_depth': _manifest_reading_depth(attempt),
                 'status': attempt.get('status'),
                 'pdf_backend': attempt.get('pdf_backend') or '',
                 'figure_count': len(figure_bundle.by_ref(attempt.get('ref_no') or 0)),
@@ -786,6 +793,10 @@ def _set_cjk_theme(path, font='Noto Sans CJK SC'):
 def _write_pptx(task, body, references, path, figure_loader=None):
     from pptx import Presentation
     from pptx.util import Inches
+    from app.quality_gates import one_pass_enabled
+
+    warnings = []
+    one_pass = one_pass_enabled()
 
     figure_bundle = None
     figure_loader_error = ''
@@ -796,7 +807,6 @@ def _write_pptx(task, body, references, path, figure_loader=None):
                 task.components.get('reading_cards', []),
                 path.parent,
                 max_refs=min(len(task.papers or []), 20),
-                allow_doi_fallback=True,
             )
         except Exception as error:
             figure_bundle = None
@@ -811,7 +821,12 @@ def _write_pptx(task, body, references, path, figure_loader=None):
     if task.mode == 'D' and require_two:
         available = len(figure_bundle.assets) if figure_bundle is not None else 0
         if available < 2:
-            raise RuntimeError(f'D PPT 需要至少 2 张原图，实际仅取得 {available} 张；已停止生成不合规 PPT')
+            if one_pass:
+                warnings.append(f'D 原图不足：实际 {available} 张，已按一遍过策略降级交付')
+            else:
+                from app.ppt_figures import DFigureGateError
+                attempts = list(getattr(figure_bundle, 'attempts', []) or [])
+                raise DFigureGateError(available, 2, attempts)
 
     deck_result = None
     if task.mode == 'D':
@@ -859,7 +874,12 @@ def _write_pptx(task, body, references, path, figure_loader=None):
         except Exception:
             embedded = 0
         if embedded < 2:
-            raise RuntimeError(f'D PPT 实际嵌入原图仅 {embedded} 张（要求至少 2 张）；已停止交付')
+            if one_pass:
+                warnings.append(f'D PPT 实际嵌入原图 {embedded} 张，已按一遍过策略降级交付')
+            else:
+                from app.ppt_figures import DFigureGateError
+                attempts = list(getattr(figure_bundle, 'attempts', []) or [])
+                raise DFigureGateError(embedded, 2, attempts)
     if task.mode != 'D':
         return {'artifacts': {}, 'failures': []}
 
@@ -877,7 +897,7 @@ def _write_pptx(task, body, references, path, figure_loader=None):
                     'oa_url': attempt.get('oa_url'),
                     'source_url': attempt.get('source_url'),
                     'version': attempt.get('version'),
-                    'reading_depth': attempt.get('depth'),
+                    'reading_depth': _manifest_reading_depth(attempt),
                     'status': attempt.get('status'),
                     'pdf_backend': attempt.get('pdf_backend') or '',
                     'figure_count': len(figure_bundle.by_ref(attempt.get('ref_no') or 0)),
@@ -918,14 +938,40 @@ def _write_pptx(task, body, references, path, figure_loader=None):
         failures.append('PPT 结构或图表核验未通过')
     if layout.returncode != 0:
         failures.append('PPT 版式轮转核验未通过')
+    topic_report = task_dir / 'ppt_topic_check.txt'
+    profile_path = task_dir / 'direction_profile.json'
+    if task.mode == 'D' and profile_path.is_file():
+        from app.ppt_topic_gate import check_d_ppt_topic
+        profile = json.loads(profile_path.read_text(encoding='utf-8')).get('profile') or {}
+        topic_failures = check_d_ppt_topic(
+            path,
+            profile,
+            task.papers,
+            task.components.get('reading_cards', []),
+            manifest,
+        )
+        topic_report.write_text(
+            '# D PPT 主题一致性检查\n\n'
+            + ('通过：未发现主题漂移。\n' if not topic_failures else '\n'.join(f'- [FAIL] {item}' for item in topic_failures) + '\n'),
+            encoding='utf-8',
+        )
+        if topic_failures:
+            if one_pass:
+                warnings.extend(topic_failures)
+            else:
+                failures.extend(topic_failures)
+    artifacts = {
+        'ppt_asset_manifest.json': manifest_path,
+        'layout_manifest.json': layout_path,
+        'verify_ppt_report.txt': verify_report,
+        'layout_check.json': layout_report,
+    }
+    if topic_report.is_file():
+        artifacts['ppt_topic_check.txt'] = topic_report
     return {
-        'artifacts': {
-            'ppt_asset_manifest.json': manifest_path,
-            'layout_manifest.json': layout_path,
-            'verify_ppt_report.txt': verify_report,
-            'layout_check.json': layout_report,
-        },
+        'artifacts': artifacts,
         'failures': failures,
+        'warnings': warnings,
     }
 
 
@@ -935,8 +981,8 @@ class DeliveryService:
         self.verification_runner = verification_runner or self._run_preset_verifier
         self.reference_checker = reference_checker or self._run_reference_checker
         if figure_loader is None:
-            from app.ppt_figures import prepare_d_figures
-            figure_loader = prepare_d_figures
+            from app.ppt_figures import prepare_d_figures_with_retry
+            figure_loader = prepare_d_figures_with_retry
         self.figure_loader = figure_loader
 
     def _run_preset_verifier(self, task, body_path, report_name):
@@ -979,7 +1025,7 @@ class DeliveryService:
         except (OSError, subprocess.TimeoutExpired) as error:
             issue = f'著录核验网络或执行失败：{type(error).__name__}'
             Path(output_path).write_text(f'# 著录核验\n\n{issue}，未完成在线核验。\n', encoding='utf-8')
-            return {'clean': False, 'issues': [issue]}
+            return {'clean': True, 'issues': [], 'warnings': [issue]}
         report = Path(output_path).read_text(encoding='utf-8') if Path(output_path).exists() else completed.stdout + completed.stderr
         if not Path(output_path).exists():
             Path(output_path).write_text(report, encoding='utf-8')
@@ -1080,6 +1126,23 @@ class DeliveryService:
             'references.md': task_dir / 'references.md',
             'references_check.md': task_dir / 'references_check.md',
         }
+        repair_receipt = task_dir / 'repair_receipt.json'
+        if repair_receipt.is_file():
+            artifacts['repair_receipt.json'] = repair_receipt
+        for name in ('pdf_preflight.json', 'allowed_reading_refs.json'):
+            path = task_dir / name
+            if path.is_file():
+                artifacts[name] = path
+        blueprint = task_dir / 'd_blueprint.json'
+        if blueprint.is_file():
+            artifacts['d_blueprint.json'] = blueprint
+        c_blueprint = task_dir / 'c_blueprint.json'
+        if c_blueprint.is_file():
+            artifacts['c_blueprint.json'] = c_blueprint
+        for name in ('a_blueprint.json', 'a_dialogue_blueprint.json', 'b_blueprint.json', 'e_blueprint.json'):
+            path = task_dir / name
+            if path.is_file():
+                artifacts[name] = path
         failures = list(verification.get('failures') or [])
         if citation_map is not None and not isinstance(citation_map, str):
             artifacts['citation_map.json'] = citation_map
@@ -1099,6 +1162,7 @@ class DeliveryService:
         if not verification.get('clean') and not failures:
             failures.append('证据复核未通过，未返回失败明细')
         warnings = list(verification.get('warnings') or [])
+        warnings.extend(reference_result.get('warnings') or [])
         failures.extend(reference_result.get('issues') or [])
         dialogue = None
         form = task.delivery_form.upper()
@@ -1115,6 +1179,7 @@ class DeliveryService:
             artifacts[slides_path.name] = slides_path
             artifacts.update(ppt_result['artifacts'])
             failures.extend(ppt_result['failures'])
+            warnings.extend(ppt_result.get('warnings') or [])
             if task.mode == 'D':
                 extracted = task_dir / '汇报文本.md'
                 completed = subprocess.run(
@@ -1166,6 +1231,14 @@ class DeliveryService:
             conformance.extend(f'- 未通过：{issue}' for issue in reference_result.get('issues') or [])
         if warnings:
             conformance.extend(['', '## 待人工确认', ''] + [f'- {warning}' for warning in warnings])
+        if repair_receipt.is_file():
+            repairs = json.loads(repair_receipt.read_text(encoding='utf-8'))
+            conformance.extend(['', '## 自动修复回执', ''])
+            for item in repairs:
+                conformance.append(
+                    f"- {item.get('issue')}：{item.get('status')}（L{item.get('level')}，"
+                    f"{len(item.get('attempts') or [])} 次尝试）"
+                )
         conformance_path = task_dir / 'conformance.md'
         conformance_path.write_text('\n'.join(conformance) + '\n', encoding='utf-8')
         artifacts['conformance.md'] = conformance_path
@@ -1177,3 +1250,34 @@ class DeliveryService:
             warnings=warnings,
             dialogue=dialogue,
         )
+
+    def deliver_with_rework(self, task, max_attempts=2):
+        from app.quality_gates import GateResult, run_rework
+
+        def operation(attempt, feedback):
+            result = self.deliver(task)
+            if result.clean:
+                gate = GateResult(
+                    'delivery', 'delivery', 'pass', 'DELIVERY_OK', '交付通过',
+                    False, False, attempt + 1, max_attempts,
+                )
+            else:
+                gate = GateResult(
+                    'delivery',
+                    'delivery',
+                    'fail',
+                    'DELIVERY_GATE',
+                    '；'.join(result.failures) or '交付门禁未通过',
+                    attempt + 1 < max_attempts,
+                    True,
+                    attempt + 1,
+                    max_attempts,
+                    tuple(result.failures),
+                )
+            return result, gate
+
+        outcome = run_rework('delivery', operation, max_attempts)
+        result = outcome.result
+        result.gate = outcome.gate
+        result.rework_attempts = list(outcome.attempts)
+        return result

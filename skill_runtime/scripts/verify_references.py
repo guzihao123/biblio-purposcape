@@ -32,7 +32,8 @@ def http_json(url, timeout=30):
 
 
 def norm(s):
-    s = unicodedata.normalize('NFKC', (s or '')).casefold()
+    s = unicodedata.normalize('NFKD', (s or '')).casefold()
+    s = ''.join(char for char in s if not unicodedata.combining(char))
     # 保留 Unicode 字母与数字；原 ASCII 正则会把所有 CJK 标题和姓名归一成空串。
     return re.sub(r'\s+', ' ', ''.join(c if c.isalnum() else ' ' for c in s)).strip()
 
@@ -61,7 +62,23 @@ def _given_compatible(remote, local):
         return True
     remote_tokens = remote.split()
     local_tokens = local.split()
-    if len(remote_tokens) != len(local_tokens) or not remote_tokens:
+    if not remote_tokens or not local_tokens:
+        return False
+    remote_initials = ''.join(token[0] for token in remote_tokens if token)
+    local_initials = ''.join(token[0] for token in local_tokens if token)
+    remote_abbrev = all(len(token) == 1 for token in remote_tokens)
+    local_abbrev = all(len(token) == 1 for token in local_tokens)
+    if (remote_abbrev or local_abbrev) and (
+        remote_initials == local_initials
+        or remote_initials.startswith(local_initials)
+        or local_initials.startswith(remote_initials)
+    ):
+        return True
+    if len(local_tokens) == 1 and len(local_tokens[0]) <= 4 and local_tokens[0] == remote_initials:
+        return True
+    if len(remote_tokens) == 1 and len(remote_tokens[0]) <= 4 and remote_tokens[0] == local_initials:
+        return True
+    if len(remote_tokens) != len(local_tokens):
         return False
     return all(
         a == b
@@ -78,7 +95,14 @@ def name_compatible(remote, local):
     if not remote_family or not local_family:
         return False
     if remote_family != local_family:
-        return False
+        particles = {'d', 'de', 'da', 'del', 'der', 'di', 'du', 'la', 'le', 'van', 'von'}
+        remote_tokens = set(remote_family.split()) - particles
+        local_tokens = set(norm(local).split())
+        if not remote_tokens <= local_tokens:
+            return False
+        if remote_given and not any(token.startswith(remote_given[0]) for token in local_tokens):
+            return False
+        return True
     return _given_compatible(remote_given, local_given)
 
 

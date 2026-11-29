@@ -46,7 +46,7 @@ def check(m, max_run, max_share, min_families):
     runs = []
     for p in pages + [{'n': None, 'layout': '__END__'}]:
         fam = p['layout']
-        if fam == 'custom':
+        if fam in ('custom', 'references'):
             fam = None
         if fam is not None and fam == run_fam:
             run_len += 1
@@ -72,7 +72,7 @@ def check(m, max_run, max_share, min_families):
 
     # R4 同族相邻但变体没变（只提醒，不判失败）
     for a, b in zip(pages, pages[1:]):
-        if a['layout'] == b['layout'] and a['layout'] != 'custom':
+        if a['layout'] == b['layout'] and a['layout'] not in ('custom', 'references'):
             va, vb = a.get('variant') or {}, b.get('variant') or {}
             common = set(va) & set(vb)
             if common and all(va[k] == vb[k] for k in common):

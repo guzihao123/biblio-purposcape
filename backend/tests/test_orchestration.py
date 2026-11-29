@@ -10,6 +10,7 @@ from sqlalchemy.pool import StaticPool
 from app.delivery import DeliveryResult
 from app.models import Base, InviteSession, SkillVersion, Task
 from app.orchestration import Orchestrator, register_stage_services
+from app.pdf_preflight import PdfProbe
 
 
 PAPERS = [
@@ -136,16 +137,16 @@ def delivery_factory(workspace_root):
     return FakeDelivery()
 
 
-def orchestrator(tmp_path):
+def orchestrator(tmp_path, model=None, search_factory=FakeSearch):
     return Orchestrator(
         artifact_root=tmp_path,
-        search_factory=FakeSearch,
+        search_factory=search_factory,
         analysis_factory=FakeAnalysis,
         graph_builder=graph_builder,
         writing_factory=writing_factory,
         delivery_factory=delivery_factory,
         stats_runner=lambda task_dir, terms, from_year: {'terms': terms, 'from_year': from_year},
-        model=object(),
+        model=model or object(),
     )
 
 
@@ -569,3 +570,198 @@ def test_requirements_ledger_covers_b_d_e_and_delivery_shape():
 
     e = _requirements_ledger_text({'mode': {'mode': 'E', 'custom': '政策简报'}, 'delivery': {'form': 'B'}})
     assert '自定义用途：政策简报' in e and '交付形式：仅对话要点与代表文献' in e
+
+
+class AnchorModel:
+    def complete_json(self, system_prompt, payload):
+        return {
+            'queries': ['traffic accident severity', 'road crash injury'],
+            'match_terms': ['traffic', 'crash', 'accident'],
+        }
+
+
+def test_d_search_passes_direction_anchors_and_uses_them_for_stats(task, tmp_path):
+    captured = {}
+
+    class CapturingSearch(FakeSearch):
+        def run(self, request):
+            captured['request'] = request
+            return super().run(request)
+
+    service = orchestrator(tmp_path, model=AnchorModel(), search_factory=CapturingSearch)
+    service.search_stage(task, stage_input(mode='D'))
+
+    request = captured['request']
+    assert request.mode == 'D'
+    assert request.anchor_queries == ['traffic accident severity', 'road crash injury']
+    assert request.anchor_terms == ['traffic', 'crash', 'accident']
+    assert request.require_anchor is True
+
+    stats = json.loads((tmp_path / task.id / 'stats.json').read_text())
+    assert stats['terms'] == [
+        'urban flooding',
+        'traffic accident severity',
+        'road crash injury',
+    ]
+    log = (tmp_path / task.id / 'search_log.md').read_text()
+    assert 'D 方向锚点已启用' in log
+    assert 'traffic accident severity' in log
+
+
+class EmptyAnchorModel:
+    def complete_json(self, system_prompt, payload):
+        return {}
+
+
+def test_d_search_stops_when_direction_anchors_cannot_be_extracted(task, tmp_path):
+    from app.stage_errors import StageInputError
+
+    service = orchestrator(tmp_path, model=EmptyAnchorModel())
+    with pytest.raises(StageInputError) as exc_info:
+        service.search_stage(task, stage_input(mode='D'))
+
+    assert '无法从研究方向提取检索锚点' in str(exc_info.value)
+    log = (tmp_path / task.id / 'search_log.md').read_text()
+    assert 'D 方向锚点提取失败' in log
+
+
+class NoisyAnchorModel:
+    def __init__(self):
+        self.calls = 0
+
+    def complete_json(self, system_prompt, payload):
+        self.calls += 1
+        if self.calls == 1:
+            return {}
+        return {
+            'queries': ['risk assessment', 'traffic accident severity'],
+            'match_terms': ['risk', 'assessment', 'traffic', 'accident', 'crash'],
+        }
+
+
+def test_d_anchor_model_retries_and_generic_terms_are_dropped(task, tmp_path):
+    captured = {}
+
+    class CapturingSearch(FakeSearch):
+        def run(self, request):
+            captured['request'] = request
+            return super().run(request)
+
+    service = orchestrator(
+        tmp_path, model=NoisyAnchorModel(), search_factory=CapturingSearch
+    )
+    service.search_stage(task, stage_input(mode='D'))
+
+    request = captured['request']
+    assert request.anchor_queries == ['traffic accident severity']
+    assert request.anchor_terms == ['traffic', 'accident', 'crash']
+
+
+def test_d_generate_preflights_pdf_pool_before_writing(task, tmp_path, monkeypatch):
+    captured = {}
+    probes = [
+        PdfProbe(3, 'https://example.org/3.pdf', True, 200, 'application/pdf', 'HEAD PDF'),
+        PdfProbe(2, 'https://example.org/2.pdf', True, 200, 'application/pdf', 'HEAD PDF'),
+        PdfProbe(1, 'https://example.org/1.pdf', True, 200, 'application/pdf', 'HEAD PDF'),
+    ]
+    monkeypatch.setenv('ONE_PASS_DELIVERY', 'true')
+    monkeypatch.setattr('app.orchestration.preflight_enabled', lambda: True)
+    monkeypatch.setattr(
+        'app.orchestration.preflight_d_reading_pool',
+        lambda papers, **kwargs: ([3, 2, 1], probes),
+    )
+
+    def d_writing_factory(workspace_root, model, version):
+        class Writing:
+            def produce(self, writing_task, body_writer=None):
+                captured['allowed'] = list(writing_task.allowed_reading_refs)
+                target = workspace_root / writing_task.id
+                target.mkdir(parents=True, exist_ok=True)
+                body_path = target / '调研初稿.md'
+                body_path.write_text('D 调研正文 [1]（据摘要）。', encoding='utf-8')
+                (target / 'evidence_ledger.md').write_text(
+                    '| 论断 | 引用序号 | 摘要原句摘录 | 证据等级 |\n|---|---|---|---|\n'
+                    '| 测试 | 1 | One abstract sentence. | B |\n',
+                    encoding='utf-8',
+                )
+                return SimpleNamespace(body_path=body_path, components=SimpleNamespace(data={}))
+        return Writing()
+
+    service = Orchestrator(
+        artifact_root=tmp_path,
+        search_factory=FakeSearch,
+        analysis_factory=FakeAnalysis,
+        graph_builder=graph_builder,
+        writing_factory=d_writing_factory,
+        delivery_factory=delivery_factory,
+        stats_runner=lambda *args: {},
+        model=object(),
+    )
+    answers = stage_input(form='A', mode='D')
+    service.search_stage(task, answers)
+    task_dir = tmp_path / task.id
+    pool = json.loads((task_dir / 'papers.json').read_text())
+    pool['papers'].append({
+        'ref_no': 3, 'title': 'Three', 'abstract': 'Three abstract sentence.',
+        'evidence_level': 'B', 'claim_eligible': True,
+    })
+    pool['count'] = 3
+    (task_dir / 'papers.json').write_text(json.dumps(pool), encoding='utf-8')
+    service.generate_stage(task, answers)
+
+    assert captured['allowed'] == [3, 2, 1]
+    assert json.loads((task_dir / 'allowed_reading_refs.json').read_text()) == [3, 2, 1]
+    report = json.loads((task_dir / 'pdf_preflight.json').read_text())
+    assert report['reachable_refs'] == [3, 2, 1]
+    assert report['enforced'] is True
+    assert len(report['probes']) == 3
+
+
+def test_d_preflight_below_three_degrades_to_fulltext_pool(task, tmp_path, monkeypatch):
+    captured = {}
+    probes = [
+        PdfProbe(2, 'https://example.org/2.pdf', True, 200, 'application/pdf', 'HEAD PDF'),
+        PdfProbe(1, 'https://example.org/1.pdf', False, 404, '', 'missing'),
+    ]
+    monkeypatch.setenv('ONE_PASS_DELIVERY', 'true')
+    monkeypatch.setattr('app.orchestration.preflight_enabled', lambda: True)
+    monkeypatch.setattr(
+        'app.orchestration.preflight_d_reading_pool',
+        lambda papers, **kwargs: ([2], probes),
+    )
+
+    def d_writing_factory(workspace_root, model, version):
+        class Writing:
+            def produce(self, writing_task, body_writer=None):
+                captured['allowed'] = list(writing_task.allowed_reading_refs)
+                target = workspace_root / writing_task.id
+                target.mkdir(parents=True, exist_ok=True)
+                body_path = target / '调研初稿.md'
+                body_path.write_text('D 调研正文 [1]（据摘要）。', encoding='utf-8')
+                (target / 'evidence_ledger.md').write_text(
+                    '| 论断 | 引用序号 | 摘要原句摘录 | 证据等级 |\n|---|---|---|---|\n'
+                    '| 测试 | 1 | One abstract sentence. | B |\n',
+                    encoding='utf-8',
+                )
+                return SimpleNamespace(body_path=body_path, components=SimpleNamespace(data={}))
+        return Writing()
+
+    service = Orchestrator(
+        artifact_root=tmp_path,
+        search_factory=FakeSearch,
+        analysis_factory=FakeAnalysis,
+        graph_builder=graph_builder,
+        writing_factory=d_writing_factory,
+        delivery_factory=delivery_factory,
+        stats_runner=lambda *args: {},
+        model=object(),
+    )
+    answers = stage_input(form='A', mode='D')
+    service.search_stage(task, answers)
+    service.generate_stage(task, answers)
+
+    task_dir = tmp_path / task.id
+    assert not (task_dir / 'allowed_reading_refs.json').exists()
+    assert captured['allowed'] == [2, 1]
+    report = json.loads((task_dir / 'pdf_preflight.json').read_text())
+    assert report['enforced'] is False

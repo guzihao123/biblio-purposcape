@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.db import get_db
+from app.db import get_db, retry_db_operation
 from app.models import InviteSession, Task
 
 
@@ -54,7 +54,9 @@ def require_session(request: Request, db: Session = Depends(get_db)) -> InviteSe
 
     if not isinstance(session_id, str):
         raise HTTPException(status_code=401, detail='Invalid session')
-    session = db.get(InviteSession, session_id)
+    session = retry_db_operation(
+        db, lambda: db.get(InviteSession, session_id)
+    )
     if session is None or session.revoked_at is not None:
         raise HTTPException(status_code=401, detail='Invalid session')
 

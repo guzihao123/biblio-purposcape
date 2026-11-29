@@ -435,3 +435,18 @@ def test_preprint_venue_difference_is_notice_not_issue():
     issues, _fills, notices = verify_references.compare(paper, metadata, 'crossref')
     assert any('期刊/来源不一致' in issue for issue in issues)
     assert notices == []
+
+
+@pytest.mark.parametrize('remote,local', [
+    ('Akpa-Inyang, Francis', 'Francis Fabian Akpa-Inyang'),
+    ('Liu, Ruoyan', 'R.Z. Liu'),
+    ('Pedersen, Scott J.', 'SJ Pedersen'),
+    ('Irsoy, Ozan', 'Ozan İrsoy'),
+    ('Klarák, Jaromir', 'Jaromír Klarák'),
+])
+def test_author_name_variants_are_compatible(remote, local):
+    assert verify_references.name_compatible(remote, local)
+
+
+def test_different_given_names_are_not_compatible():
+    assert not verify_references.name_compatible('Smith, John', 'Jane Smith')

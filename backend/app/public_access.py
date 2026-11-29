@@ -5,7 +5,7 @@ from itsdangerous import URLSafeSerializer
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.db import get_db
+from app.db import get_db, retry_db_operation
 from app.models import InviteSession
 from app.rate_limit import RateLimiter, enforce_rate_limit, get_rate_limiter
 from app.security import SESSION_COOKIE_NAME
@@ -43,8 +43,13 @@ def create_public_session(
         client_ip=client_ip,
         user_agent=user_agent,
     )
-    db.add(session)
-    db.commit()
+
+    def persist():
+        if db.get(InviteSession, session.id) is None:
+            db.add(session)
+        db.commit()
+
+    retry_db_operation(db, persist)
 
     sync = _sites_sync()
     if sync is not None:

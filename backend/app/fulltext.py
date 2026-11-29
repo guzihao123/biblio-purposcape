@@ -6,12 +6,14 @@ quotes remain the default claim evidence.
 """
 
 import argparse
+import functools
 import importlib.util
 import json
 import re
 import shlex
 import sys
 import tempfile
+import threading
 import unicodedata
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
@@ -20,6 +22,12 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import pypdfium2 as pdfium
+
+try:
+    from app.oa_urls import pdf_url_variants
+except ModuleNotFoundError:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from app.oa_urls import pdf_url_variants
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -37,6 +45,17 @@ DATA_AVAILABILITY_TERMS = (
     '数据可获得性',
     '数据获取',
 )
+
+_PDFIUM_LOCK = threading.RLock()
+
+
+def _pdfium_locked(function):
+    @functools.wraps(function)
+    def wrapper(*args, **kwargs):
+        with _PDFIUM_LOCK:
+            return function(*args, **kwargs)
+
+    return wrapper
 
 
 class FullTextExtractionError(ValueError):
@@ -65,6 +84,24 @@ def _value(record, key, default=None):
 
 def _normalized(value):
     return ' '.join(str(value or '').split())
+
+
+def _expand_candidate_urls(candidates):
+    expanded = []
+    seen = set()
+    for candidate in candidates:
+        url = candidate.get('url')
+        variants = pdf_url_variants(url) or ([url] if isinstance(url, str) and url else [])
+        for index, variant in enumerate(variants):
+            if variant in seen:
+                continue
+            seen.add(variant)
+            item = dict(candidate)
+            item['url'] = variant
+            if index:
+                item['source'] = f"{candidate.get('source') or 'oa'}_mirror"
+            expanded.append(item)
+    return expanded
 
 
 def _version_label(*values):
@@ -118,6 +155,7 @@ def _save_render(page, scale, crop, output_path):
     return output_path
 
 
+@_pdfium_locked
 def pdf_info(source):
     """Return deterministic local PDF metadata with one-based page numbers."""
 
@@ -140,6 +178,7 @@ def pdf_info(source):
     return {'page_count': len(pages), 'pages': pages}
 
 
+@_pdfium_locked
 def render_pdf_page(source, page=0, scale=2.0, output_path=None):
     """Render one zero-based PDF page to PNG with pypdfium2."""
 
@@ -159,6 +198,7 @@ def render_pdf_page(source, page=0, scale=2.0, output_path=None):
         document.close()
 
 
+@_pdfium_locked
 def crop_pdf_page(source, page=0, scale=2.0, pixel_rect=None, output_path=None):
     """Crop a top-left-origin ``(x, y, width, height)`` pixel rectangle to PNG."""
 
@@ -194,6 +234,7 @@ def crop_pdf_page(source, page=0, scale=2.0, pixel_rect=None, output_path=None):
         document.close()
 
 
+@_pdfium_locked
 def read_pdf_pages(source):
     """Return born-digital page text using pypdfium2, without implicit OCR."""
 
@@ -398,6 +439,7 @@ class FullTextService:
         ocr=None,
         email=None,
         oa_script=DEFAULT_OA_SCRIPT,
+        download_timeout=150,
     ):
         self.output_dir = Path(output_dir).resolve()
         self.email = email
@@ -407,6 +449,7 @@ class FullTextService:
         self.binary_downloader = binary_downloader or self.oa_module.http_binary
         self.text_downloader = text_downloader or self.oa_module.http_text
         self.ocr = ocr
+        self.download_timeout = download_timeout
 
     def _resolve(self, paper):
         if self.resolver is not None:
@@ -474,6 +517,12 @@ class FullTextService:
             or '未确认'
         )
 
+    def _download(self, downloader, url, tries):
+        try:
+            return downloader(url, tries=tries, timeout=self.download_timeout)
+        except TypeError:
+            return downloader(url, tries=tries)
+
     def _acquire(self, paper, candidate, ref_no):
         url = candidate.get('url')
         if not isinstance(url, str) or urlparse(url).scheme not in {'http', 'https'}:
@@ -481,7 +530,7 @@ class FullTextService:
         tier = candidate.get('tier', 0)
         tries = 1 if tier in (1, 3) else 2
         if candidate.get('kind') == 'xml':
-            text, content_type = self.text_downloader(url, tries=tries)
+            text, content_type = self._download(self.text_downloader, url, tries)
             if 'html' in str(content_type or '').casefold() and '<article' not in text:
                 raise ValueError('XML 候选返回网页')
             if '<article' not in text and '<?xml' not in text:
@@ -490,17 +539,18 @@ class FullTextService:
             path = self.output_dir / 'fulltext_ref{}.xml'.format(ref_no)
             _atomic_write(path, text)
             return path
-        data, content_type = self.binary_downloader(url, tries=tries)
+        data, content_type = self._download(self.binary_downloader, url, tries)
         data = self.oa_module.validate_pdf_bytes(data, content_type)
-        try:
-            document = pdfium.PdfDocument(data)
+        with _PDFIUM_LOCK:
             try:
-                if len(document) < 1:
-                    raise ValueError('PDF 没有页面')
-            finally:
-                document.close()
-        except Exception as error:
-            raise ValueError('PDF 响应不完整或无法解析: {}'.format(str(error)[:200])) from error
+                document = pdfium.PdfDocument(data)
+                try:
+                    if len(document) < 1:
+                        raise ValueError('PDF 没有页面')
+                finally:
+                    document.close()
+            except Exception as error:
+                raise ValueError('PDF 响应不完整或无法解析: {}'.format(str(error)[:200])) from error
         path = self.output_dir / 'oa_pdfs' / 'source_ref{}.pdf'.format(ref_no)
         _atomic_write(path, data)
         return path
@@ -541,6 +591,7 @@ class FullTextService:
                     lines.append(item[1])
         return '\n'.join(lines).strip()
 
+    @_pdfium_locked
     def _extract_pdf(self, source_path, ref_no, figure_dir):
         page_texts = read_pdf_pages(source_path)
         if not page_texts:
@@ -744,8 +795,11 @@ class FullTextService:
                 candidates = []
                 result.failures.append('OA 定位失败: {}'.format(str(error)[:300]))
             if not candidates:
+                candidates = self._fallback_paper_candidates(paper)
+            if not candidates:
                 result.failures.append('未找到开放获取全文；回退到仅摘要')
                 return self._finish(paper, result, ledger_entry)
+            candidates = _expand_candidate_urls(candidates)
             for candidate in candidates:
                 try:
                     source_path = self._acquire(paper, candidate, ref)
