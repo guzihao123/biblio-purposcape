@@ -821,11 +821,17 @@ def _write_pptx(task, body, references, path, figure_loader=None):
     if task.mode == 'D' and require_two:
         available = len(figure_bundle.assets) if figure_bundle is not None else 0
         if available < 2:
-            if one_pass:
-                warnings.append(f'D 原图不足：实际 {available} 张，已按一遍过策略降级交付')
+            attempts = list(getattr(figure_bundle, 'attempts', []) or [])
+            has_oa_candidate = _attempts_have_oa_candidates(attempts)
+            if one_pass or not has_oa_candidate:
+                warnings.append(
+                    f'D 原图不足：实际 {available} 张；'
+                    + ('该方向精读论文没有可用的开放获取 PDF，已降级为文字版 PPT。'
+                       if not has_oa_candidate
+                       else '已按一遍过策略降级交付。')
+                )
             else:
                 from app.ppt_figures import DFigureGateError
-                attempts = list(getattr(figure_bundle, 'attempts', []) or [])
                 raise DFigureGateError(available, 2, attempts)
 
     deck_result = None
@@ -973,6 +979,13 @@ def _write_pptx(task, body, references, path, figure_loader=None):
         'failures': failures,
         'warnings': warnings,
     }
+
+
+def _attempts_have_oa_candidates(attempts):
+    return any(
+        attempt.get('oa_url') or attempt.get('pdf_url') or attempt.get('source_url')
+        for attempt in attempts or []
+    )
 
 
 class DeliveryService:

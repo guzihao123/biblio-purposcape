@@ -146,7 +146,12 @@ def health():
         SessionLocal,
         lambda db: db.execute(text('select 1')),
     )
-    return {'status': 'ok', 'database': 'ok', 'worker': worker_status()}
+    return {
+        'status': 'ok',
+        'database': 'ok',
+        'worker': worker_status(),
+        'release': (os.environ.get('RENDER_GIT_COMMIT') or os.environ.get('GIT_COMMIT') or '')[:12],
+    }
 
 
 def _sites_sync():

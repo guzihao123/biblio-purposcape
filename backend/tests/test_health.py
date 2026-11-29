@@ -9,7 +9,11 @@ def test_health_reports_service_and_database(monkeypatch):
     monkeypatch.setattr('app.queueing.get_settings', lambda: SimpleNamespace(redis_url=''))
     response = TestClient(app).get('/api/health')
     assert response.status_code == 200
-    assert response.json() == {'status': 'ok', 'database': 'ok', 'worker': 'not_configured'}
+    payload = response.json()
+    assert payload['status'] == 'ok'
+    assert payload['database'] == 'ok'
+    assert payload['worker'] == 'not_configured'
+    assert 'release' in payload
 
 
 def test_web_starts_with_redis_not_configured(monkeypatch):

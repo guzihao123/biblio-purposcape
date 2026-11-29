@@ -49,3 +49,10 @@ def test_manifest_does_not_claim_fulltext_reading_from_extraction(tmp_path):
     manifest = _ppt_asset_manifest([], base_dir=tmp_path, figure_bundle=bundle)
 
     assert manifest["figure_acquisition"][0]["reading_depth"] == "已提取全文（取图）"
+
+def test_d_figure_gate_distinguishes_no_oa_from_download_failure():
+    from app.delivery import _attempts_have_oa_candidates
+
+    assert not _attempts_have_oa_candidates([{'ref_no': 1, 'failures': ['没有 PDF/OA 直链']}])
+    assert _attempts_have_oa_candidates([{'ref_no': 1, 'pdf_url': 'https://example.org/a.pdf'}])
+    assert _attempts_have_oa_candidates([{'ref_no': 1, 'source_url': 'https://example.org/a.pdf'}])
