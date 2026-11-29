@@ -36,4 +36,11 @@ def topic_variants(profile, topic_terms):
         term = str(term).strip()
         if term:
             variants.add(term)
+    synonyms = getattr(profile, 'topic_synonyms_zh', None)
+    if synonyms is None and isinstance(profile, dict):
+        synonyms = profile.get('topic_synonyms_zh')
+    for term in synonyms or ():
+        term = str(term).strip()
+        if term:
+            variants.add(term)
     return [term for term in variants if term]

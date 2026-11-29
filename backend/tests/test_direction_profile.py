@@ -14,6 +14,7 @@ class ProfileModel:
             "match_terms": ["traffic", "crash", "injury"],
             "exclude_terms": ["food toxicology", "bee colony"],
             "topic_terms_zh": ["交通事故", "严重程度"],
+            "topic_synonyms_zh": ["事故严重度", "交通事故", "研究"],
             "exclude_terms_zh": ["蜜蜂", "食品"],
         }
 
@@ -27,6 +28,7 @@ def test_direction_profile_is_persisted_and_reused(tmp_path):
     assert model.calls == 1
     assert "traffic" in first.match_terms
     assert first.topic_terms_zh == ("交通事故", "严重程度")
+    assert first.topic_synonyms_zh == ("事故严重度",)
     assert first.exclude_terms_zh == ("蜜蜂", "食品")
     assert (tmp_path / "direction_profile.json").is_file()
 

@@ -12,6 +12,12 @@ _GENERIC_TERMS = {
     "policy", "policies",
 }
 
+_GENERIC_ZH = {
+    "研究", "分析", "方法", "进展", "影响", "评估", "识别", "应用",
+    "基于", "问题", "现状", "趋势", "文献", "论文", "模型", "系统",
+    "数据", "技术", "机制", "综述", "探索", "实践",
+}
+
 
 @dataclass(frozen=True)
 class DirectionProfile:
@@ -24,6 +30,7 @@ class DirectionProfile:
     content_hash: str
     topic_terms_zh: tuple = ()
     exclude_terms_zh: tuple = ()
+    topic_synonyms_zh: tuple = ()
 
 
 def _clean(values, limit):
@@ -52,7 +59,7 @@ def _drop_generic(values, minimum):
 
 
 def _profile(mode, direction, queries, expanded, match_terms, exclude_terms,
-             topic_terms_zh=(), exclude_terms_zh=()):
+             topic_terms_zh=(), exclude_terms_zh=(), topic_synonyms_zh=()):
     payload = {
         "mode": mode,
         "direction": direction,
@@ -62,6 +69,7 @@ def _profile(mode, direction, queries, expanded, match_terms, exclude_terms,
         "exclude_terms": list(exclude_terms),
         "topic_terms_zh": list(topic_terms_zh),
         "exclude_terms_zh": list(exclude_terms_zh),
+        "topic_synonyms_zh": list(topic_synonyms_zh),
     }
     digest = hashlib.sha256(
         json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
@@ -76,6 +84,7 @@ def _profile(mode, direction, queries, expanded, match_terms, exclude_terms,
         content_hash=digest,
         topic_terms_zh=tuple(topic_terms_zh),
         exclude_terms_zh=tuple(exclude_terms_zh),
+        topic_synonyms_zh=tuple(topic_synonyms_zh),
     )
 
 
@@ -167,8 +176,10 @@ def build_direction_profile(model, direction, mode, rule_brief=""):
                 '{"queries":["2-4词检索式"],"expanded_queries":["同义扩展式"],'
                 '"match_terms":["领域关键词"],"exclude_terms":["明确跨领域词"],'
                 '"topic_terms_zh":["3-8个中文主题词，用于检查成稿是否跑偏"],'
+                '"topic_synonyms_zh":["3-8个该方向常见中文同义词、简称或缩写"],'
                 '"exclude_terms_zh":["中文排除词"]}。'
-                "不得把 risk、assessment、review、study、analysis 等泛词当作唯一领域词。"
+                "不得把 risk、assessment、review、study、analysis 等泛词当作唯一领域词；"
+                "同义词必须是该方向本身可能出现在文献标题/摘要里的短词，不能是研究、分析、方法等泛词。"
                 + (f"\n阶段规则：\n{rule_brief}" if rule_brief else ""),
                 {"direction": direction, "mode": mode, "rule_brief": rule_brief},
             )
@@ -184,11 +195,19 @@ def build_direction_profile(model, direction, mode, rule_brief=""):
     exclude_terms = _clean(response.get("exclude_terms"), 8)
     topic_terms_zh = _clean(response.get("topic_terms_zh"), 8)
     exclude_terms_zh = _clean(response.get("exclude_terms_zh"), 8)
+    topic_synonyms_zh = tuple(
+        value for value in _clean(response.get("topic_synonyms_zh"), 8)
+        if 2 <= len(value) <= 12
+        and value not in _GENERIC_ZH
+        and value not in topic_terms_zh
+        and value not in exclude_terms_zh
+        and not any(term and term in value for term in exclude_terms_zh)
+    )
     if not queries or not match_terms:
         raise ValueError("direction profile requires queries and match_terms")
     return _profile(
         mode, direction, queries, expanded, match_terms, exclude_terms,
-        topic_terms_zh, exclude_terms_zh,
+        topic_terms_zh, exclude_terms_zh, topic_synonyms_zh,
     )
 
 
@@ -209,6 +228,7 @@ def load_or_build_direction_profile(task_dir, model, direction, mode, rule_brief
                 profile["exclude_terms"],
                 profile.get("topic_terms_zh") or (),
                 profile.get("exclude_terms_zh") or (),
+                profile.get("topic_synonyms_zh") or (),
             )
     profile = build_direction_profile(model, direction, mode, rule_brief)
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -205,3 +205,15 @@ def test_topic_gate_allows_a_mostly_structural_deck_above_twenty_percent(tmp_pat
     failures = check_d_ppt_topic(path, profile, papers, reading_cards, _manifest([1]))
 
     assert failures == []
+
+
+def test_topic_variants_include_generated_synonyms():
+    from app.topic_terms import topic_variants
+
+    variants = topic_variants(
+        {'topic_synonyms_zh': ['碰撞', '事故严重度']},
+        ['交通事故', '严重程度'],
+    )
+
+    assert '碰撞' in variants
+    assert '事故严重度' in variants
