@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { createTask, getTask } from './api'
+import { ApiError, createTask, getTask } from './api'
 import { ConnectionBanner } from './components/ConnectionBanner'
 import { LoadingSkeleton } from './components/LoadingSkeleton'
 import { SceneBackdrop } from './components/SceneBackdrop'
@@ -46,6 +46,13 @@ export function App() {
 
   const updateTask = useCallback((next: TaskView) => setTask(next), [])
 
+  const resetToHome = useCallback(() => {
+    setTask(null)
+    setError('')
+    setRoute({ type: 'home' })
+    window.history.replaceState({}, '', '/')
+  }, [])
+
   const cycleQuality = useCallback(() => {
     setQualityMode((current) => {
       const next = nextQualityMode(current)
@@ -61,10 +68,15 @@ export function App() {
       setTask(loaded)
       setRoute({ type: 'task', id })
       window.history.pushState({}, '', `/tasks/${id}`)
-    } catch {
+    } catch (error) {
+      if (error instanceof ApiError && (error.status === 404 || error.status === 401)) {
+        if (error.status === 401) setSessionReady(false)
+        resetToHome()
+        return
+      }
       setError('任务暂时无法打开，请稍后重试。')
     }
-  }, [])
+  }, [resetToHome])
 
   const startTask = useCallback(async (newResearch = false) => {
     if (startingRef.current) return
@@ -107,7 +119,10 @@ export function App() {
         <SceneBackdrop paused={badgeIntroActive} qualityMode={qualityMode} onQualityChange={setEffectiveQuality} />
         <ConnectionBanner />
         <InvitePage
-          onSuccess={() => setSessionReady(true)}
+          onSuccess={() => {
+            setSessionReady(true)
+            if (readRoute().type === 'task') resetToHome()
+          }}
           onBadgeIntroActiveChange={setBadgeIntroActive}
         />
       </div>

@@ -108,3 +108,49 @@ it('clears prefixed and unprefixed card backdrop filters on narrow screens', () 
   expect(cardRule?.style.getPropertyValue('-webkit-backdrop-filter')).toBe('none')
   styleElement.remove()
 })
+
+it('recovers from a stale task URL after establishing a new session', async () => {
+  window.history.replaceState({}, '', '/tasks/stale-task')
+  const user = userEvent.setup()
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    const method = init?.method ?? 'GET'
+    if (url === '/api/session') {
+      return { ok: true, status: 201, json: vi.fn().mockResolvedValue({ session_id: 'session-new' }) }
+    }
+    if (url === '/api/tasks/stale-task') {
+      return { ok: false, status: 404, json: vi.fn().mockResolvedValue({ detail: 'Task not found' }) }
+    }
+    if (url === '/api/tasks' && method === 'POST') {
+      return {
+        ok: true,
+        status: 201,
+        json: vi.fn().mockResolvedValue({
+          id: 'task-new',
+          state: 'collecting_mode',
+          next_card: 'mode',
+          card: {
+            id: 'mode',
+            eyebrow: '用途确认',
+            title: '这次洞察用来做什么？',
+            description: '选择最贴近当前目标的一项。',
+            options: [
+              { value: 'A', label: 'A 选题立项前摸底', description: '领域全景', preview: '摸底' },
+              { value: 'B', label: 'B 撰写标书/立项依据', description: '项目论证', preview: '标书' },
+              { value: 'C', label: 'C 撰写论文引言与讨论', description: '论文写作', preview: '论文' },
+              { value: 'D', label: 'D 组会或团队学习', description: '主题调研', preview: '组会' },
+            ],
+          },
+        }),
+      }
+    }
+    throw new Error(`Unexpected request: ${method} ${url}`)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  render(<App />)
+  await user.click(screen.getByRole('button', { name: '开始研究' }))
+
+  expect(await screen.findByRole('heading', { name: '这次洞察用来做什么？' })).toBeVisible()
+  expect(window.location.pathname).toBe('/tasks/task-new')
+})
