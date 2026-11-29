@@ -670,6 +670,10 @@ def test_d_generate_preflights_pdf_pool_before_writing(task, tmp_path, monkeypat
         'app.orchestration.preflight_d_reading_pool',
         lambda papers, **kwargs: ([3, 2, 1], probes),
     )
+    monkeypatch.setattr(
+        'app.orchestration.preflight_d_figures',
+        lambda papers, output, **kwargs: ([3, 2, 1], []),
+    )
 
     def d_writing_factory(workspace_root, model, version):
         class Writing:
@@ -728,6 +732,10 @@ def test_d_preflight_below_three_degrades_to_fulltext_pool(task, tmp_path, monke
     monkeypatch.setattr(
         'app.orchestration.preflight_d_reading_pool',
         lambda papers, **kwargs: ([2], probes),
+    )
+    monkeypatch.setattr(
+        'app.orchestration.preflight_d_figures',
+        lambda papers, output, **kwargs: ([], []),
     )
 
     def d_writing_factory(workspace_root, model, version):

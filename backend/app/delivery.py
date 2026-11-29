@@ -1144,7 +1144,7 @@ class DeliveryService:
         repair_receipt = task_dir / 'repair_receipt.json'
         if repair_receipt.is_file():
             artifacts['repair_receipt.json'] = repair_receipt
-        for name in ('pdf_preflight.json', 'allowed_reading_refs.json'):
+        for name in ('pdf_preflight.json', 'figure_preflight.json', 'allowed_reading_refs.json'):
             path = task_dir / name
             if path.is_file():
                 artifacts[name] = path

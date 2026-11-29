@@ -21,6 +21,7 @@ from app.context_bundle import (
 )
 from app.db import SessionLocal, engine
 from app.delivery import DeliveryService, DeliveryTask
+from app.figure_preflight import preflight_d_figures
 from app.fulltext_plan import execute_fulltext_plan, plan_fulltext
 from app.pdf_preflight import preflight_d_reading_pool, preflight_enabled, write_preflight_report
 from app.models import SkillVersion
@@ -1188,8 +1189,21 @@ class Orchestrator:
         plan_mode = 'C2' if mode == 'C1+C2' else mode
         allowed_reading_refs = []
         if plan_mode == 'D' and preflight_enabled():
-            reachable, probes = preflight_d_reading_pool(papers, target=7)
-            allowed_reading_refs = reachable[:7]
+            reachable, probes = preflight_d_reading_pool(
+                papers, target=12, batch=6, workers=3, timeout=8, budget=45,
+            )
+            candidates = reachable[:12]
+            verified, figure_probes = preflight_d_figures(
+                papers,
+                task_dir,
+                refs=candidates or None,
+                target=7,
+                max_candidates=15,
+                workers=3,
+                timeout=150,
+                budget=480,
+            )
+            allowed_reading_refs = verified[:7] if len(verified) >= 3 else candidates[:7]
             enforced = len(allowed_reading_refs) >= 3
             write_preflight_report(
                 task_dir, allowed_reading_refs, probes, enforced=enforced,
@@ -1245,6 +1259,7 @@ class Orchestrator:
                     'analysis': str(task_dir / 'analysis.json'),
                     'fulltext_results': str(task_dir / 'fulltext_results.json'),
                     'pdf_preflight': str(task_dir / 'pdf_preflight.json'),
+                    'figure_preflight': str(task_dir / 'figure_preflight.json'),
                     'allowed_reading_refs': str(task_dir / 'allowed_reading_refs.json'),
                 },
             ),
