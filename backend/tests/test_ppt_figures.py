@@ -566,7 +566,8 @@ def test_prepare_d_figures_supplements_image_only_pdfs_to_two_assets(tmp_path):
     assert all(asset.acquisition for asset in bundle.assets)
 
 
-def test_d_ppt_rejects_fewer_than_two_original_figures(tmp_path):
+def test_d_ppt_rejects_fewer_than_two_original_figures(tmp_path, monkeypatch):
+    monkeypatch.setenv('D_ALLOW_TEXT_ONLY', 'false')
     from app.ppt_figures import FigureAsset, FigureBundle
     from app.delivery import _write_pptx, _reference_entries
 

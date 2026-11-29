@@ -823,12 +823,14 @@ def _write_pptx(task, body, references, path, figure_loader=None):
         if available < 2:
             attempts = list(getattr(figure_bundle, 'attempts', []) or [])
             has_oa_candidate = _attempts_have_oa_candidates(attempts)
-            if one_pass or not has_oa_candidate:
+            allow_text_only = os.environ.get('D_ALLOW_TEXT_ONLY', 'true').strip().lower() not in {'0', 'false', 'no', 'off'}
+            if one_pass or not has_oa_candidate or allow_text_only:
                 warnings.append(
                     f'D 原图不足：实际 {available} 张；'
                     + ('该方向精读论文没有可用的开放获取 PDF，已降级为文字版 PPT。'
                        if not has_oa_candidate
-                       else '已按一遍过策略降级交付。')
+                       else ('原图下载或解析失败，已降级为文字版 PPT，并保留 OA 链接。'
+                             if allow_text_only else '已按一遍过策略降级交付。'))
                 )
             else:
                 from app.ppt_figures import DFigureGateError
