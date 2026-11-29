@@ -71,7 +71,7 @@ def test_delivery_previews_cover_dialogue_and_long_ppt_requirements():
     options = {option['value']: option for option in _delivery_card('A')['options']}
     assert '七类各 2 个选题槽位' in options['B']['preview']
     d_options = {option['value']: option for option in _delivery_card('D')['options']}
-    assert '20–30 页' in d_options['C']['preview']
+    assert '20–40 页' in d_options['C']['preview']
     assert '真实图表' in d_options['C']['preview']
 
 

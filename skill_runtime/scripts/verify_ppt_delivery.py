@@ -50,7 +50,7 @@ def verify(pptx, manifest_path):
     def check(ok, message):
         (passes if ok else failures).append(message)
 
-    check(20 <= len(slides) <= 30, f'页数 20–30：实际 {len(slides)}')
+    check(20 <= len(slides) <= 40, f'页数 20–40：实际 {len(slides)}')
     all_text = '\n'.join(item['text'] for _, item in sorted(slides.items()))
     for marker in ('研究背景', '文献检索', '研究进展', '核心方法', '代表作精读', '研究不足', '总结'):
         check(marker in all_text, f'结构内容：{marker}')
