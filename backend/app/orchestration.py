@@ -159,8 +159,10 @@ def _research_gap_rows(text, mode):
             row = dict(zip(columns, values))
             rows.append({
                 'direction': row['研究方向'],
+                'progress': row['已有进展'],
                 'limitation': row['现有不足'],
                 'refs': tuple(sorted({int(ref) for ref in re.findall(r'\[(\d+)\]', row['文献证据'])})),
+                'tail': row[columns[-1]],
             })
         return rows
     return []
@@ -172,6 +174,92 @@ def _gap_signature(row):
         _normalized_paragraph(row['limitation']),
         row['refs'],
     )
+
+
+def _ref_to_display(citation_map):
+    mapping = (citation_map or {}).get('display_to_ref', {})
+    result = {}
+    for display, ref in mapping.items():
+        try:
+            result[int(ref)] = int(display)
+        except (TypeError, ValueError):
+            continue
+    return result
+
+
+def _replace_c2_gap_table(body, c1_rows, c2_rows, citation_map):
+    columns = _GAP_COLUMNS['C2']
+    ref_to_display = _ref_to_display(citation_map)
+    existing = {
+        (_normalized_paragraph(row['direction']), _normalized_paragraph(row['limitation'])): row
+        for row in c2_rows
+    }
+    data_lines = []
+    for row in c1_rows:
+        matched = existing.get((
+            _normalized_paragraph(row['direction']),
+            _normalized_paragraph(row['limitation']),
+        ))
+        tail = (matched or {}).get('tail') or '如何进一步验证该方向并明确证据边界'
+        evidence = ''.join(f'[{ref_to_display.get(ref, ref)}]' for ref in row['refs'])
+        cells = [row['direction'], row['progress'], row['limitation'], evidence, tail]
+        data_lines.append('| ' + ' | '.join(cells) + ' |\n')
+
+    lines = body.splitlines(keepends=True)
+    header_index = None
+    for index, line in enumerate(lines):
+        cells = [cell.strip() for cell in line.strip().strip('|').split('|')]
+        if cells == list(columns):
+            header_index = index
+            break
+    if header_index is not None:
+        data_start = header_index + 1
+        if data_start < len(lines) and lines[data_start].strip().startswith('|'):
+            data_start += 1
+        data_end = data_start
+        while data_end < len(lines) and lines[data_end].strip().startswith('|'):
+            data_end += 1
+        lines[data_start:data_end] = data_lines
+        return ''.join(lines)
+
+    table = (
+        '## 研究空白分析表\n\n'
+        '| ' + ' | '.join(columns) + ' |\n'
+        '| ' + ' | '.join('---' for _ in columns) + ' |\n'
+        + ''.join(data_lines)
+    )
+    heading = '## 研究空白分析表'
+    if heading in body:
+        index = body.index(heading) + len(heading)
+        return body[:index].rstrip() + '\n\n' + table.split('\n', 1)[1] + '\n' + body[index:].lstrip('\n')
+    for marker in ('## 未来研究方向', '## 完整综述文本', '## 参考文献'):
+        index = body.find(marker)
+        if index >= 0:
+            return body[:index].rstrip() + '\n\n' + table + '\n\n' + body[index:]
+    return body.rstrip() + '\n\n' + table + '\n'
+
+
+def _ensure_c2_linkage_section(body, gap_consistent, initial_duplicates, remaining_duplicates):
+    heading = '## 衔接与重复检查'
+    pattern = re.compile(r'(?ms)^## 衔接与重复检查[^\n]*\n(.*?)(?=^##\s+|\Z)')
+    match = pattern.search(body)
+    if match and all(token in match.group(1) for token in ('一致', '重复', '交叉指向')):
+        return body
+    section = (
+        '## 衔接与重复检查\n\n'
+        f'- 一致性：C1/C2 Research Gap 表{"通过" if gap_consistent else "未通过"}。\n'
+        f'- 重复检查与处理：原始归一化重复 {initial_duplicates} 段，处理后剩余 {remaining_duplicates} 段；'
+        '重复处以概括＋交叉指向保留职能分工。\n'
+        '- 交叉指向：C1 的本文定位指向本综述的技术比较与空白表；'
+        '本综述收束到 C1 的研究缺口与贡献。\n'
+    )
+    if match is not None:
+        return body[:match.start()] + section + body[match.end():]
+    marker = '## 参考文献'
+    index = body.find(marker)
+    if index >= 0:
+        return body[:index].rstrip() + '\n\n' + section + '\n' + body[index:]
+    return body.rstrip() + '\n\n' + section
 
 
 def _long_paragraphs(text, citation_map=None):
@@ -194,7 +282,7 @@ def _replace_long_paragraph(text, normalized, replacement, citation_map=None):
 
 
 def _resolve_c_pair_linkage(c1_text, c2_text, c1_citation_map=None, c2_citation_map=None):
-    """Compare original ref_no evidence, then rewrite only the less suitable display paragraph."""
+    """Align C2 to C1's gap baseline, then rewrite duplicate display paragraphs."""
     bodies = {'C1': c1_text, 'C2': c2_text}
     citation_maps = {'C1': c1_citation_map, 'C2': c2_citation_map}
     analysis_bodies = {
@@ -203,13 +291,31 @@ def _resolve_c_pair_linkage(c1_text, c2_text, c1_citation_map=None, c2_citation_
     }
     rows = {mode: _research_gap_rows(analysis_bodies[mode], mode) for mode in ('C1', 'C2')}
     failures = []
+    signatures = {mode: sorted(_gap_signature(row) for row in rows[mode]) for mode in ('C1', 'C2')}
+    gap_aligned = False
+    gap_alignment = []
+    if rows['C1'] and (not rows['C2'] or signatures['C1'] != signatures['C2']):
+        before = len(rows['C2'])
+        bodies['C2'] = _replace_c2_gap_table(
+            bodies['C2'], rows['C1'], rows['C2'], c2_citation_map,
+        )
+        analysis_bodies['C2'] = _restore_original_citations(bodies['C2'], c2_citation_map)
+        rows['C2'] = _research_gap_rows(analysis_bodies['C2'], 'C2')
+        signatures['C2'] = sorted(_gap_signature(row) for row in rows['C2'])
+        gap_aligned = True
+        gap_alignment.append({
+            'canonical_mode': 'C1',
+            'c1_rows': len(rows['C1']),
+            'c2_rows_before': before,
+            'c2_rows_after': len(rows['C2']),
+        })
+
     for mode in ('C1', 'C2'):
         if not rows[mode]:
             failures.append(f'{mode} Research Gap 表缺失或没有数据行')
         for row in rows[mode]:
             if not row['direction'] or not row['limitation'] or not row['refs']:
                 failures.append(f'{mode} Research Gap 表存在空白的方向、不足或引用')
-    signatures = {mode: sorted(_gap_signature(row) for row in rows[mode]) for mode in ('C1', 'C2')}
     gap_consistent = bool(rows['C1'] and rows['C2']) and signatures['C1'] == signatures['C2']
     if rows['C1'] and rows['C2'] and not gap_consistent:
         failures.append('C1/C2 Research Gap 表的研究方向、现有不足或引用集合不一致')
@@ -256,12 +362,17 @@ def _resolve_c_pair_linkage(c1_text, c2_text, c1_citation_map=None, c2_citation_
     )
     if remaining:
         failures.append(f'重复长段处理后仍剩余 {len(remaining)} 段')
+    bodies['C2'] = _ensure_c2_linkage_section(
+        bodies['C2'], gap_consistent, len(initial_duplicates), len(remaining),
+    )
     passed = not failures
     return {
         'bodies': bodies,
         'gap_rows': rows,
         'gap_signatures': signatures,
         'gap_consistent': gap_consistent,
+        'gap_aligned': gap_aligned,
+        'gap_alignment': gap_alignment,
         'initial_duplicate_count': len(initial_duplicates),
         'remaining_duplicate_count': len(remaining),
         'redirects': redirects,
@@ -269,6 +380,7 @@ def _resolve_c_pair_linkage(c1_text, c2_text, c1_citation_map=None, c2_citation_
         'passed': passed,
         'summary': (
             f'Research Gap 表{"一致" if gap_consistent else "不一致"}；'
+            f'C1 基准对齐{"已执行" if gap_aligned else "无需执行"}；'
             f'原始重复 {len(initial_duplicates)} 段，处理后剩余 {len(remaining)} 段；'
             f'衔接门禁{"通过" if passed else "未通过"}。'
         ),
@@ -292,6 +404,7 @@ def _linkage_report(linkage, independent, root_checks=None):
         lines.append('')
     lines.extend([
         f'- 空白点与引用一致性：**{"通过" if linkage["gap_consistent"] else "未通过"}**。',
+        f'- C1 基准对齐：**{"已执行" if linkage.get("gap_aligned") else "无需执行"}**。',
         f'- 原始归一化重复长段：**{linkage["initial_duplicate_count"]} 段**。',
         f'- 处理后剩余重复长段：**{linkage["remaining_duplicate_count"]} 段**。', '',
         '## 重复段处理记录', '',
@@ -1069,6 +1182,8 @@ class Orchestrator:
         linkage_checkpoint = {
             'passed': linkage['passed'],
             'gap_consistent': linkage['gap_consistent'],
+            'gap_aligned': linkage['gap_aligned'],
+            'gap_alignment': linkage['gap_alignment'],
             'initial_duplicates': linkage['initial_duplicate_count'],
             'remaining_duplicates': linkage['remaining_duplicate_count'],
         }

@@ -12,6 +12,7 @@
 零依赖：python3 标准库。
 """
 import argparse
+import html
 import json
 import re
 import ssl
@@ -32,7 +33,8 @@ def http_json(url, timeout=30):
 
 
 def norm(s):
-    s = unicodedata.normalize('NFKD', (s or '')).casefold()
+    s = html.unescape(str(s or ''))
+    s = unicodedata.normalize('NFKD', s).casefold()
     s = ''.join(char for char in s if not unicodedata.combining(char))
     # 保留 Unicode 字母与数字；原 ASCII 正则会把所有 CJK 标题和姓名归一成空串。
     return re.sub(r'\s+', ' ', ''.join(c if c.isalnum() else ' ' for c in s)).strip()
@@ -78,6 +80,16 @@ def _given_compatible(remote, local):
         return True
     if len(remote_tokens) == 1 and len(remote_tokens[0]) <= 4 and remote_tokens[0] == local_initials:
         return True
+    if set(remote_tokens) == set(local_tokens):
+        return True
+    if set(local_tokens) < set(remote_tokens):
+        extras = set(remote_tokens) - set(local_tokens)
+        if all(len(token) == 1 for token in extras):
+            return True
+    if set(remote_tokens) < set(local_tokens):
+        extras = set(local_tokens) - set(remote_tokens)
+        if all(len(token) == 1 for token in extras):
+            return True
     if len(remote_tokens) != len(local_tokens):
         return False
     return all(
@@ -86,6 +98,56 @@ def _given_compatible(remote, local):
         or (len(b) == 1 and a.startswith(b))
         for a, b in zip(remote_tokens, local_tokens)
     )
+
+
+_CORPORATE_MARKERS = {
+    'university', 'universities', 'institute', 'institution', 'department',
+    'college', 'school', 'center', 'centre', 'laboratory', 'academy',
+    'faculty', 'ministry', 'agency', 'association', 'council', 'hospital',
+    'company', 'corporation', 'organization', 'organisation', 'foundation',
+    'univ', 'dept', 'inst',
+}
+_CORPORATE_CJK_MARKERS = ('大学', '学院', '研究院', '研究所', '机构', '委员会', '医院')
+_CORPORATE_ABBREVIATIONS = {
+    'univ': 'university',
+    'dept': 'department',
+    'inst': 'institute',
+    'ctr': 'center',
+    'cntr': 'center',
+}
+_CORPORATE_GENERIC = {
+    'university', 'universities', 'institute', 'institution', 'department',
+    'college', 'school', 'center', 'centre', 'laboratory', 'academy',
+    'faculty', 'ministry', 'agency', 'association', 'council', 'hospital',
+    'company', 'corporation', 'organization', 'organisation', 'foundation',
+    'of', 'the', 'and', 'for', 'at', 'in', 'national', 'state', 'technical',
+    'technology', 'science', 'research',
+}
+
+
+def _is_corporate_author(value):
+    normalized = norm(value)
+    tokens = set(normalized.split())
+    return bool(tokens & _CORPORATE_MARKERS) or any(marker in normalized for marker in _CORPORATE_CJK_MARKERS)
+
+
+def corporate_author_compatible(remote, local):
+    if not (_is_corporate_author(remote) and _is_corporate_author(local)):
+        return False
+
+    def key(value):
+        tokens = [_CORPORATE_ABBREVIATIONS.get(token, token) for token in norm(value).split()]
+        return set(tokens)
+
+    remote_tokens = key(remote)
+    local_tokens = key(local)
+    return bool(remote_tokens - _CORPORATE_GENERIC) and remote_tokens == local_tokens
+
+
+def author_compatible(remote, local):
+    if name_key(remote) == name_key(local) or name_compatible(remote, local):
+        return True
+    return corporate_author_compatible(remote, local)
 
 
 def name_compatible(remote, local):
@@ -214,7 +276,7 @@ def compare(p, m, src):
         # OpenAlex and the GB/T formatter may keep only the first N authors.
         # A shorter local list is valid when it is a prefix of the registry list.
         for index, (a, b) in enumerate(zip(remote_authors, local_authors), 1):
-            if name_key(a) != name_key(b) and not name_compatible(a, b):
+            if not author_compatible(a, b):
                 issues.append('作者名不一致：%s「%s」vs 本地「%s」' % (src, a, b))
                 if len(local_authors) != len(remote_authors):
                     issues.append(

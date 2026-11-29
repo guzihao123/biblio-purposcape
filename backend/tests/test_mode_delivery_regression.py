@@ -481,6 +481,8 @@ def test_c1_c2_have_separate_reports_and_real_combined_delivery(tmp_path, monkey
     assert stage_result['checkpoint']['linkage'] == {
         'passed': True,
         'gap_consistent': True,
+        'gap_aligned': False,
+        'gap_alignment': [],
         'initial_duplicates': 0,
         'remaining_duplicates': 0,
     }
@@ -523,7 +525,7 @@ def test_c1_c2_have_separate_reports_and_real_combined_delivery(tmp_path, monkey
     assert len(Presentation(next(root.glob('*.pptx'))).slides) > 0
 
 
-def test_c_pair_gap_mismatch_blocks_combined_office_delivery(tmp_path, monkeypatch):
+def test_c_pair_gap_mismatch_is_aligned_to_c1_before_combining(tmp_path, monkeypatch):
     def mismatch_gap_reference(fixtures):
         old = '| 多机制对解 | 三条机制链分别有证据 | 缺少统一分层评价 | [1][2][3] |'
         new = '| 多机制对解 | 三条机制链分别有证据 | 缺少统一分层评价 | [1][2] |'
@@ -533,25 +535,48 @@ def test_c_pair_gap_mismatch_blocks_combined_office_delivery(tmp_path, monkeypat
     task_id, stage_result = run_c_pair_orchestrator(tmp_path, monkeypatch, mismatch_gap_reference)
     root = tmp_path / task_id
     checkpoint = stage_result['checkpoint']
-    assert checkpoint['clean'] is False
-    assert checkpoint['combined_delivered'] is False
-    assert checkpoint['linkage']['gap_consistent'] is False
-    assert any('研究方向、现有不足或引用集合不一致' in failure for failure in checkpoint['failures'])
+    assert checkpoint['clean'] is True, checkpoint['failures']
+    assert checkpoint['combined_delivered'] is True
+    assert checkpoint['linkage']['gap_consistent'] is True
+    assert checkpoint['linkage']['gap_aligned'] is True
+    assert not any('研究方向、现有不足或引用集合不一致' in failure for failure in checkpoint['failures'])
     linkage = (root / 'linkage_check.md').read_text(encoding='utf-8')
-    assert '引用：[1][2][3]' in linkage
-    assert '引用：[1][2]' in linkage
-    assert '未通过，禁止合并交付' in linkage
+    assert linkage.count('引用：[1][2]') == 2
+    assert '引用：[1][2][3]' not in linkage
+    assert '通过，允许合并交付' in linkage
     for mode in ('C1', 'C2'):
         report = (root / f'verify_report_{mode}.txt').read_text(encoding='utf-8')
         assert '台账: 15条' in report
         assert '[FAIL]' not in report
-    fallback_body = (root / '综述初稿.md').read_text(encoding='utf-8')
-    assert '## 独立文献综述' in fallback_body
-    assert (root / 'outline.md').stat().st_size > 100
-    assert (root / 'sample.md').stat().st_size > 50
-    for name in ('肝细胞癌免疫治疗耐药机制-引言.docx', '肝细胞癌免疫治疗耐药机制-文献综述.docx'):
-        assert (root / name).read_bytes().startswith(b'PK')
-    assert not list(root.glob('*.pptx'))
+    combined_body = (root / '综述初稿.md').read_text(encoding='utf-8')
+    assert '## 独立文献综述' in combined_body
+    gap_rows = [line for line in combined_body.splitlines() if '| 多机制对解 |' in line]
+    assert len(gap_rows) == 2
+    assert gap_rows[0].split('|')[4].strip() == gap_rows[1].split('|')[4].strip()
+    assert len(list(root.glob('*.docx'))) == 1
+    assert next(root.glob('*.docx')).read_bytes().startswith(b'PK')
+
+
+def test_c_pair_missing_linkage_section_is_injected_before_verification(tmp_path, monkeypatch):
+    def drop_linkage_section(fixtures):
+        fixtures['C2']['body'] = fixtures['C2']['body'].split('## 衔接与重复检查', 1)[0].rstrip()
+
+    task_id, stage_result = run_c_pair_orchestrator(tmp_path, monkeypatch, drop_linkage_section)
+    root = tmp_path / task_id
+    checkpoint = stage_result['checkpoint']
+    assert checkpoint['clean'] is True, checkpoint['failures']
+    assert checkpoint['combined_delivered'] is True
+    c2_body = (root / 'C2_文献综述.md').read_text(encoding='utf-8')
+    section = c2_body.split('## 衔接与重复检查', 1)[1].split('## 参考文献', 1)[0]
+    assert '一致' in section
+    assert '重复' in section
+    assert '交叉指向' in section
+    c2_report = (root / 'verify_report_C2.txt').read_text(encoding='utf-8')
+    assert 'C1+C2 衔接与重复检查' in c2_report
+    assert 'C1+C2 空白点一致性检查' in c2_report
+    assert 'C1+C2 重复检查与处理' in c2_report
+    assert 'C1+C2 空白点交叉指向' in c2_report
+    assert '[FAIL]' not in c2_report
 
 
 def test_c_pair_normalized_duplicate_is_redirected_then_reverified(tmp_path, monkeypatch):

@@ -275,6 +275,65 @@ def test_middle_name_variant_is_not_an_author_mismatch():
     assert not any('作者' in issue for issue in issues)
 
 
+def test_html_entities_are_decoded_before_metadata_comparison():
+    paper = {
+        'title': 'Methods & Results',
+        'authors': ['Rita Excel'],
+        'year': 2024,
+        'venue': 'Journal of Methods & Results',
+    }
+    metadata = {
+        'title': 'Methods &amp; Results',
+        'authors': ['Excel, Rita'],
+        'year': 2024,
+        'container': 'Journal of Methods &amp; Results',
+        'volume': '', 'issue': '', 'page': '',
+    }
+    issues, _, _ = verify_references.compare(paper, metadata, 'crossref')
+    assert issues == []
+
+
+def test_given_name_token_order_variants_are_compatible():
+    paper = {
+        'title': 'Paper',
+        'authors': ['Kelum Sandamal'],
+        'year': 2024,
+        'venue': 'Journal',
+    }
+    metadata = {
+        'title': 'Paper',
+        'authors': ['Sandamal, R.M. Kelum'],
+        'year': 2024,
+        'container': 'Journal',
+        'volume': '', 'issue': '', 'page': '',
+    }
+    issues, _, _ = verify_references.compare(paper, metadata, 'crossref')
+    assert not any('作者' in issue for issue in issues)
+
+
+def test_corporate_author_names_normalize_but_person_mismatch_still_fails():
+    paper = {
+        'title': 'Paper',
+        'authors': ['Example Univ. Dept. of Testing'],
+        'year': 2024,
+        'venue': 'Journal',
+    }
+    metadata = {
+        'title': 'Paper',
+        'authors': ['University of Example, Department of Testing'],
+        'year': 2024,
+        'container': 'Journal',
+        'volume': '', 'issue': '', 'page': '',
+    }
+    issues, _, _ = verify_references.compare(paper, metadata, 'crossref')
+    assert not any('作者' in issue for issue in issues)
+
+    paper['authors'] = ['Alice Smith']
+    metadata['authors'] = ['Example University']
+    issues, _, _ = verify_references.compare(paper, metadata, 'crossref')
+    assert any('作者' in issue for issue in issues)
+
+
 def test_erratum_is_reported_as_notice_not_a_delivery_failure(tmp_path, monkeypatch):
     metadata = {
         'title': ['Paper'], 'container-title': ['Journal'],
