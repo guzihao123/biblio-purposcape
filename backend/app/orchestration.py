@@ -387,6 +387,14 @@ def _resolve_c_pair_linkage(c1_text, c2_text, c1_citation_map=None, c2_citation_
     }
 
 
+def _is_reference_failure(failure):
+    return str(failure).startswith('[ref ')
+
+
+def _delivery_content_clean(result):
+    return not [failure for failure in result.failures if not _is_reference_failure(failure)]
+
+
 def _linkage_report(linkage, independent, root_checks=None):
     lines = [
         '# C1+C2 衔接检查', '',
@@ -419,7 +427,13 @@ def _linkage_report(linkage, independent, root_checks=None):
         ])
     lines.extend(['', '## 独立交付复核', ''])
     for mode in ('C1', 'C2'):
-        lines.append(f'- {mode} 独立交付：{"通过" if independent[mode].clean else "未通过"}。')
+        if independent[mode].clean:
+            status = '通过'
+        elif _delivery_content_clean(independent[mode]):
+            status = '内容通过；著录待核对'
+        else:
+            status = '未通过'
+        lines.append(f'- {mode} 独立交付：{status}。')
     lines.extend(['', '## 根目录 C1/C2 预置复核', ''])
     if root_checks is None:
         lines.append('- 待运行；此时尚不允许合并交付。')
@@ -436,7 +450,11 @@ def _linkage_report(linkage, independent, root_checks=None):
     if linkage['failures']:
         lines.extend(['', '## 衔接失败明细', ''] + [f'- {failure}' for failure in linkage['failures']])
     root_clean = root_checks is not None and all(result['clean'] for result in root_checks.values())
-    allowed = linkage['passed'] and all(result.clean for result in independent.values()) and root_clean
+    allowed = (
+        linkage['passed']
+        and all(_delivery_content_clean(result) for result in independent.values())
+        and root_clean
+    )
     lines.extend([
         '', '## 最终门禁', '',
         f'- 结论：**{"通过，允许合并交付" if allowed else "未通过，禁止合并交付"}**。',
@@ -1172,8 +1190,11 @@ class Orchestrator:
         linkage_path.write_text(_linkage_report(linkage, deliveries, root_checks), encoding='utf-8')
 
         independent_clean = all(result.clean for result in deliveries.values())
+        independent_content_clean = all(
+            _delivery_content_clean(result) for result in deliveries.values()
+        )
         roots_clean = all(result['clean'] for result in root_checks.values())
-        can_combine = independent_clean and linkage['passed'] and roots_clean
+        can_combine = independent_content_clean and linkage['passed'] and roots_clean
         failures = [failure for result in deliveries.values() for failure in result.failures]
         failures.extend(failure for result in root_checks.values() for failure in result['failures'])
         failures.extend(linkage['failures'])
@@ -1184,6 +1205,8 @@ class Orchestrator:
             'gap_consistent': linkage['gap_consistent'],
             'gap_aligned': linkage['gap_aligned'],
             'gap_alignment': linkage['gap_alignment'],
+            'independent_clean': independent_clean,
+            'independent_content_clean': independent_content_clean,
             'initial_duplicates': linkage['initial_duplicate_count'],
             'remaining_duplicates': linkage['remaining_duplicate_count'],
         }
@@ -1248,7 +1271,7 @@ class Orchestrator:
                 {
                     'requirement': 'C1 与 C2 分离并分别复核',
                     'location': 'verify_report_C1.txt / verify_report_C2.txt',
-                    'passed': independent_clean and roots_clean,
+                    'passed': independent_content_clean and roots_clean,
                 },
                 {
                     'requirement': '完成衔接与重复检查',

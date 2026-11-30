@@ -13,6 +13,7 @@ from app.writing import (
     _c1_body_shape_errors,
     _normalize_b_headings,
     _normalize_c2_aliases,
+    _rebuild_c2_body,
     _render_b,
     _repair_c1_body,
 )
@@ -599,7 +600,22 @@ def test_c2_unbacked_inline_citations_are_removed_from_synthesis():
     assert '[1]' not in row['progress']
 
 
-def test_d_has_nine_part_inputs_method_table_and_three_complete_reading_pages(tmp_path):
+def test_c2_rebuild_backfills_gap_evidence_and_uses_aliases(tmp_path):
+    data = component_data('C2')
+    data['comparison'][0]['core_method'] = data['comparison'][0].pop('method')
+    data['comparison'][0]['main_findings'] = data['comparison'][0].pop('findings')
+    data['gaps'][0]['evidence'] = []
+    data['gaps'][0]['evidence_text'] = '[2]'
+    task = make_task('C2', tmp_path, component_data=data)
+
+    rebuilt = _rebuild_c2_body(task)
+
+    assert rebuilt is not None
+    assert '## 不同研究方向的综合分析' in rebuilt.text
+    assert '## 现有研究不足' in rebuilt.text
+    assert '## 研究空白分析表' in rebuilt.text
+    assert '[2]' in rebuilt.text
+    assert '降级' not in rebuilt.text
     service = WritingService(workspace_root=tmp_path)
     task = make_task('D', tmp_path)
     components = service.produce_components(task)

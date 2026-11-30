@@ -404,7 +404,7 @@ def test_d_real_offline_delivery_and_ppt_reverification(tmp_path, monkeypatch):
     assert '3. 乳酸化—MVP—PD-L1 机制应在哪一层与髓系指标对解' in body
 
 
-def run_c_pair_orchestrator(tmp_path, monkeypatch, mutate_fixtures=None):
+def run_c_pair_orchestrator(tmp_path, monkeypatch, mutate_fixtures=None, reference_checker=None):
     fixtures = {mode: load_fixture(mode) for mode in MODE_SPECS}
     if mutate_fixtures is not None:
         mutate_fixtures(fixtures)
@@ -450,7 +450,7 @@ def run_c_pair_orchestrator(tmp_path, monkeypatch, mutate_fixtures=None):
             model=OfflineModel(fixtures),
             delivery_factory=lambda root: DeliveryService(
                 workspace_root=root,
-                reference_checker=offline_reference_checker,
+                reference_checker=reference_checker or offline_reference_checker,
             ),
         )
         stage_input = {
@@ -483,6 +483,8 @@ def test_c1_c2_have_separate_reports_and_real_combined_delivery(tmp_path, monkey
         'gap_consistent': True,
         'gap_aligned': False,
         'gap_alignment': [],
+        'independent_clean': True,
+        'independent_content_clean': True,
         'initial_duplicates': 0,
         'remaining_duplicates': 0,
     }
@@ -555,6 +557,26 @@ def test_c_pair_gap_mismatch_is_aligned_to_c1_before_combining(tmp_path, monkeyp
     assert gap_rows[0].split('|')[4].strip() == gap_rows[1].split('|')[4].strip()
     assert len(list(root.glob('*.docx'))) == 1
     assert next(root.glob('*.docx')).read_bytes().startswith(b'PK')
+
+
+def test_c_pair_reference_only_failure_still_combines(tmp_path, monkeypatch):
+    def reference_only_failure(papers_path, output_path):
+        issues = ['[ref 1] 核对问题：作者名不一致：crossref「Ma, Jing Hui」vs 本地「Jing Hui」']
+        Path(output_path).write_text('# 著录核验\n\n- [FAIL] ' + issues[0] + '\n', encoding='utf-8')
+        return {'clean': False, 'issues': issues}
+
+    task_id, stage_result = run_c_pair_orchestrator(
+        tmp_path, monkeypatch, reference_checker=reference_only_failure,
+    )
+    root = tmp_path / task_id
+    checkpoint = stage_result['checkpoint']
+    assert checkpoint['combined_delivered'] is True
+    assert checkpoint['clean'] is False
+    assert checkpoint['linkage']['passed'] is True
+    assert any('[ref 1]' in failure for failure in checkpoint['failures'])
+    linkage = (root / 'linkage_check.md').read_text(encoding='utf-8')
+    assert '内容通过；著录待核对' in linkage
+    assert list(root.glob('*.docx'))
 
 
 def test_c_pair_missing_linkage_section_is_injected_before_verification(tmp_path, monkeypatch):

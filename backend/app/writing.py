@@ -2625,6 +2625,10 @@ def _rebuild_c2_body(task):
     """构件驱动的确定性兜底：重建 C2 正文。结构必须成立；字数对证据过少的退化
     池只能尽力而为（不虚构内容凑字数），此时返回 None 让上层保留原始错误。"""
     try:
+        if not isinstance(task.component_data, dict):
+            return None
+        task.component_data = _normalize_c2_aliases(task.component_data)
+        task.component_data, _ = _backfill_c2_row_evidence(task.component_data, task.papers)
         evidence = EvidenceAuditor(task.papers).audit_data(task.component_data)
         text = _render_c2_body_in_range(task.component_data, task, evidence)
         text, removed = _strip_unsupported_citations(
