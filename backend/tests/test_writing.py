@@ -1430,3 +1430,24 @@ def test_c2_body_uses_c1_gap_override_without_touching_components(tmp_path):
     assert rebuilt is not None
     assert 'C1 对齐方向' in rebuilt.text
     assert _c2_body_shape_errors(rebuilt.text, check_count=True) == []
+
+
+def test_outline_failure_falls_back_to_components_without_degrading_body(tmp_path):
+    class ProfileModel:
+        profile = SimpleNamespace(deterministic_c_body=True)
+
+        def complete_json(self, *args, **kwargs):
+            raise AssertionError('deterministic path must not call the model')
+
+    service = WritingService(workspace_root=tmp_path, model=ProfileModel())
+    task = make_task('C2', tmp_path)
+
+    def broken_outline(*args, **kwargs):
+        raise AttributeError("'list' object has no attribute 'get'")
+
+    service.produce_outline_and_sample = broken_outline
+    output = service.produce(task)
+
+    assert '降级交付' not in output.body
+    assert '研究空白分析表' in output.body
+    assert any(event.kind == 'outline_fallback' for event in task.events)

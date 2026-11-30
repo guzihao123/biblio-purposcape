@@ -4516,7 +4516,17 @@ class WritingService:
             (task_dir / 'components.md').write_text(components.markdown, encoding='utf-8')
             task.events.append(WritingEvent(kind='components_ready'))
 
-            outline_sample = self.produce_outline_and_sample(task, components)
+            try:
+                outline_sample = self.produce_outline_and_sample(task, components)
+            except (AttributeError, TypeError, KeyError, WritingInputError) as error:
+                task.events.append(WritingEvent(
+                    kind='outline_fallback',
+                    payload={'stage': 'outline_sample', 'error': f'{type(error).__name__}: {str(error)[:200]}'},
+                ))
+                outline_sample = OutlineSample(
+                    outline=components.markdown,
+                    sample=components.markdown[:3000],
+                )
             (task_dir / 'outline.md').write_text(outline_sample.outline, encoding='utf-8')
             task.events.append(WritingEvent(kind='outline_ready'))
             (task_dir / 'sample.md').write_text(outline_sample.sample, encoding='utf-8')
