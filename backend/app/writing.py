@@ -1457,7 +1457,12 @@ def _c1_fit_body(text, task):
             candidates.append((_c1_word_count(stripped), index, pieces))
         if candidates:
             _, index, pieces = max(candidates, key=lambda item: item[0])
-            lines[index] = ''.join(pieces[:-1]).rstrip()
+            original = lines[index]
+            trimmed = ''.join(pieces[:-1]).rstrip()
+            citation = re.search(r'(?:\[\d+\])+', original)
+            if citation and re.search(r'\[\d+\]', trimmed) is None:
+                trimmed = trimmed.rstrip('。！？!?') + ' ' + citation.group(0) + '。'
+            lines[index] = trimmed
             continue
         prose = [
             (_c1_word_count(line), index)
@@ -1475,6 +1480,9 @@ def _c1_fit_body(text, task):
         boundary = max(prefix.rfind('。'), prefix.rfind('！'), prefix.rfind('？'), prefix.rfind('，'))
         if boundary >= 20:
             prefix = prefix[:boundary + 1]
+        citation = re.search(r'(?:\[\d+\])+', line)
+        if citation and re.search(r'\[\d+\]', prefix) is None:
+            prefix = prefix.rstrip('。！？!?') + ' ' + citation.group(0) + '。'
         lines[index] = prefix.rstrip() + '。'
     body = '\n'.join(lines).strip()
 
@@ -2642,6 +2650,8 @@ _C2_TRIM_PROFILES = (
     {'keyword': 1, 'rep': 2, 'synthesis': 1, 'route': 1, 'comparison': 2, 'gap': 2, 'future': 2, 'cell': 16},
     {'keyword': 1, 'rep': 1, 'synthesis': 1, 'route': 1, 'comparison': 1, 'gap': 1, 'future': 1, 'cell': 30},
     {'keyword': 1, 'rep': 1, 'synthesis': 1, 'route': 1, 'comparison': 1, 'gap': 1, 'future': 1, 'cell': 16},
+    {'keyword': 1, 'rep': 1, 'synthesis': 1, 'route': 1, 'comparison': 1, 'gap': 1, 'future': 1, 'cell': 12},
+    {'keyword': 1, 'rep': 1, 'synthesis': 1, 'route': 1, 'comparison': 1, 'gap': 1, 'future': 1, 'cell': 8},
 )
 
 

@@ -30,7 +30,9 @@ def get_model_profile(model, thinking=False):
             reasoning_effort='high' if thinking else None,
             max_output_tokens=32768 if thinking else 8192,
             prompt_style='deepseek_thinking' if thinking else 'default',
-            deterministic_c_body=thinking,
+            # DeepSeek drifts on the long C1/C2 prose contract even without thinking;
+            # deterministic bodies keep the structure and word range stable.
+            deterministic_c_body=True,
         )
     return ModelProfile(
         model=name,

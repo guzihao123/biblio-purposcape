@@ -579,6 +579,33 @@ def test_c1_long_component_claims_are_compacted_into_word_range(tmp_path):
     assert 800 <= _c1_word_count(repaired) <= 1200
 
 
+def test_c1_verbose_components_keep_shape_and_word_range(tmp_path):
+    data = component_data('C1')
+    long_text = '该方向需要同时核对方法、数据、样本与证据边界，并保留可追溯的摘要依据。' * 3
+    for card in data['paragraph_cards']:
+        card['claim'] = long_text
+        card['evidence'] = [EVIDENCE, SECOND_EVIDENCE]
+    data['gaps'] = [
+        {
+            'direction': f'研究方向{i}：{long_text}',
+            'progress': '池内已有相关研究。',
+            'limitation': f'现有不足：{long_text}',
+            'response': '本文将暴露数据纳入校准，并保留证据边界。' * 2,
+            'evidence': [EVIDENCE, SECOND_EVIDENCE],
+        }
+        for i in range(4)
+    ]
+    task = make_task('C1', tmp_path, component_data=data)
+
+    rebuilt = _rebuild_c1_body(task)
+
+    assert rebuilt is not None
+    assert _c1_body_shape_errors(rebuilt.text) == []
+    assert 800 <= _c1_word_count(rebuilt.text) <= 1200
+    assert rebuilt.text.count('段落卡·') == 5
+    assert 'Research Gap 分析表' in rebuilt.text
+
+
 def test_deepseek_profile_uses_deterministic_c_body_without_model_prose(tmp_path):
     class ProfileModel:
         profile = SimpleNamespace(deterministic_c_body=True)
@@ -667,6 +694,61 @@ def test_c2_rebuild_backfills_gap_evidence_and_uses_aliases(tmp_path):
     assert '## 研究空白分析表' in rebuilt.text
     assert '[2]' in rebuilt.text
     assert '降级' not in rebuilt.text
+
+
+def test_c2_verbose_components_stay_inside_word_range(tmp_path):
+    long_text = '既有研究从人车路环境多维度展开分析，并在方法、数据与验证条件上保留差异，需要统一口径比较。' * 5
+    data = component_data('C2')
+    data['scope'] = {
+        'topic': long_text, 'objects': long_text, 'time_range': long_text,
+        'disciplines': long_text, 'evidence_boundary': long_text,
+    }
+    data['search_strategy'] = {
+        'screening': long_text, 'databases': long_text,
+        'queries': [long_text] * 5, 'tracing': long_text,
+    }
+    data['classification'] = [
+        dim + '：' + long_text
+        for dim in ('理论基础', '研究对象', '研究问题', '技术方法', '数据与实验', '研究结论', '研究局限')
+    ]
+    data['keywords'] = [
+        {'concept': long_text, 'cn': long_text, 'en_synonyms': long_text, 'boolean': long_text, 'use': long_text}
+        for _ in range(8)
+    ]
+    data['synthesis'] = [
+        {'direction': long_text, 'progress': long_text, 'representative_methods': long_text,
+         'scenarios': long_text, 'limit': long_text}
+        for _ in range(6)
+    ]
+    data['route_comparison'] = [
+        {'route': long_text, 'problem': long_text, 'performance': long_text,
+         'conditions': long_text, 'limitation': long_text, 'complementarity': long_text}
+        for _ in range(6)
+    ]
+    data['comparison'] = [
+        {'literature': f'[{i % 2 + 1}]', 'research_question': long_text, 'data': long_text,
+         'method': long_text, 'findings': long_text + f' [{i % 2 + 1}]', 'limitation': long_text,
+         'evidence': [EVIDENCE if i % 2 == 0 else SECOND_EVIDENCE]}
+        for i in range(8)
+    ]
+    data['gaps'] = [
+        {'direction': long_text, 'progress': long_text, 'limitation': long_text,
+         'evidence_text': '[1][2]', 'future_question': long_text + '（据摘要）',
+         'evidence': [EVIDENCE, SECOND_EVIDENCE]}
+        for _ in range(6)
+    ]
+    data['future_directions'] = [
+        {'direction': long_text, 'basis': long_text, 'question': long_text}
+        for _ in range(6)
+    ]
+    task = make_task('C2', tmp_path, component_data=data)
+    task.direction = long_text
+
+    rebuilt = _rebuild_c2_body(task)
+
+    assert rebuilt is not None
+    assert _c2_word_count(rebuilt.text) <= 1200
+    assert _c2_body_shape_errors(rebuilt.text, check_count=True) == []
 
 
 def test_c2_gap_rows_label_abstract_citations_and_stay_in_range(tmp_path):

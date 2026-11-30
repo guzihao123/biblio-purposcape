@@ -33,6 +33,14 @@ def test_deepseek_thinking_profile_disables_json_mode():
     assert profile.max_output_tokens == 32768
 
 
+def test_deepseek_non_thinking_profile_still_uses_deterministic_c_body():
+    profile = get_model_profile('deepseek-v4.1-flash-1017', thinking=False)
+    assert profile.family == 'deepseek'
+    assert profile.supports_json_mode is True
+    assert profile.deterministic_c_body is True
+    assert profile.max_output_tokens == 8192
+
+
 def test_deepseek_thinking_request_uses_thinking_without_json_object():
     model, completions = fake_model('deepseek-v4.1-flash-1017', True)
 
