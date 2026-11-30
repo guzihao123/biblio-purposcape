@@ -10,8 +10,10 @@ from app.writing import (
     WritingTask,
     _b_body_shape_errors,
     _b_word_count,
+    _c1_body_shape_errors,
     _normalize_b_headings,
     _render_b,
+    _repair_c1_body,
 )
 
 
@@ -519,6 +521,26 @@ def test_c1_has_five_paragraph_cards_and_research_gap(tmp_path):
     assert output.markdown.count('段落卡·') == 5
     assert 'Research Gap 分析表' in output.markdown
     assert '现有研究不足' in output.markdown
+
+
+def test_c1_repair_preserves_unstructured_model_prose(tmp_path):
+    task = make_task('C1', tmp_path)
+    paragraphs = [
+        '城市内涝与地下车库韧性研究需要同时关注损失估计、暴露变化和恢复过程，已有校准模型为损失评估提供了可核验起点[1]。' * 2,
+        '现有调查进一步描述了不同地区的车库暴露与恢复差异，说明单一损失指标难以覆盖完整风险链条，需要把调查证据与模型结果放在同一框架中比较[2]。' * 2,
+        '现有研究不足在于两类证据尚未形成统一的联合校准流程，样本范围、指标定义和外部验证条件也存在差异，这些局限决定了当前不能直接给出协同效果的确定结论[1][2]。' * 2,
+        '本研究拟针对上述不足，先把暴露与恢复变量转化为可追溯的校准输入，再比较模型与调查在不同场景下的一致性和差异性，具体参数仍以实际数据验证为准[2]。' * 2,
+        '本文预计贡献在于形成一套可复现的联合校准思路，明确哪些结论有摘要证据支持，哪些属于分析假设，并为后续跨区验证保留清晰的证据边界[1]。' * 2,
+    ]
+    malformed = '\n\n'.join(paragraphs) + '\n\n## 参考文献\n\n[1] X\n[2] Y\n'
+
+    repaired = _repair_c1_body(malformed, task)
+
+    assert _c1_body_shape_errors(repaired) == []
+    assert repaired.count('段落卡·') == 5
+    assert 'Research Gap 分析表' in repaired
+    for paragraph in paragraphs:
+        assert paragraph in repaired
 
 
 def test_c2_without_user_results_contains_comparison_template_and_no_invented_findings(tmp_path):

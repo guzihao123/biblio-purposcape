@@ -1468,6 +1468,62 @@ def _c1_fit_body(text, task):
     return body.rstrip() + '\n'
 
 
+def _c1_prose_paragraphs(text):
+    body = text.split('## 参考文献', 1)[0]
+    paragraphs = []
+    for chunk in re.split(r'\n\s*\n', body):
+        lines = []
+        for raw in chunk.splitlines():
+            line = raw.strip()
+            if not line or line.startswith(('#', '|', '```', '~~~', '>')):
+                continue
+            line = re.sub(r'^[-*+]\s+', '', line)
+            if line.startswith('门控放行'):
+                continue
+            lines.append(line)
+        paragraph = ' '.join(lines).strip()
+        if _c1_word_count(paragraph) >= 20:
+            paragraphs.append(paragraph)
+    return paragraphs
+
+
+def _render_c1_body_with_prose(task, original_text, prose):
+    base = _render_c1_body(task, original_text, 0)
+    before, intro_marker, after = base.partition('## 完整引言')
+    _, quality_marker, tail = after.partition('## 写作逻辑和学术质量检查')
+    if not intro_marker or not quality_marker:
+        return base
+    data = task.component_data if isinstance(task.component_data, dict) else {}
+    cards = data.get('paragraph_cards') or []
+    gaps = data.get('gaps') or []
+    generated = [_c1_card_paragraph(card, 0) for card in cards[:5]]
+    paragraphs = list(prose[:5])
+    while len(paragraphs) < 5:
+        index = len(paragraphs)
+        paragraphs.append(generated[index] if index < len(generated) else '本研究围绕上述证据开展分析。')
+    for index, paragraph in enumerate(paragraphs):
+        if index == 2:
+            has_gap = re.search(r'不足|空白|局限|缺口|gap|limitation|lack|remain', paragraph, flags=re.I)
+            if not has_gap or not re.search(r'\[\d+\]', paragraph):
+                gap = gaps[0] if gaps else {}
+                limitation = _whole_text(gap.get('limitation') or gap.get('gap')) or '现有证据尚未形成统一结论'
+                refs = _evidence_refs(gap.get('evidence') or [])
+                paragraph = f'现有研究不足：{limitation} {refs}。{paragraph}'
+        elif index == 3:
+            if not re.search(r'本文|本研究|this study|this paper|we ', paragraph, flags=re.I):
+                response = _whole_text(gaps[0].get('response')) if gaps else '针对上述不足开展研究'
+                paragraph = f'本研究拟采用以下思路回应研究空白：{response} {paragraph}'
+        elif index == 4:
+            if not re.search(r'贡献|本文|本研究|contribution|this study|this paper', paragraph, flags=re.I):
+                paragraph = f'本文预计贡献如下：{paragraph}'
+        paragraphs[index] = paragraph
+    intro = '\n\n'.join(paragraphs)
+    return (
+        before.rstrip() + '\n\n## 完整引言\n\n' + intro
+        + '\n\n## 写作逻辑和学术质量检查' + tail
+    )
+
+
 def _repair_c1_body(text, task):
     if isinstance(task.component_data, dict):
         task.component_data, _ = _backfill_c1_gap_evidence(task.component_data, task.papers)
@@ -1478,6 +1534,9 @@ def _repair_c1_body(text, task):
     if all(marker in text for marker in required) and not _c1_body_shape_errors(text):
         return text
     candidates = []
+    prose = _c1_prose_paragraphs(text)
+    if len(prose) >= 3:
+        candidates.append(_render_c1_body_with_prose(task, text, prose))
     for quote_limit in (2, 1, 0):
         candidates.append(_c1_expanded_body(task, text, quote_limit))
         candidates.append(_render_c1_body(task, text, quote_limit))
