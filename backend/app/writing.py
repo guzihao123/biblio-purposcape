@@ -2159,9 +2159,30 @@ def _filter_c2_citations(value, allowed):
     return re.sub(r'(?:\[\d+\])+', replace, value)
 
 
+_C2_SECTION_KEYS = {
+    'comparison': ('literature', 'research_question', 'data', 'method', 'findings', 'limitation'),
+    'gaps': ('direction', 'progress', 'limitation', 'evidence_text', 'future_question'),
+    'synthesis': ('direction', 'progress', 'representative_methods', 'scenarios', 'limit'),
+    'route_comparison': ('route', 'problem', 'performance', 'conditions', 'limitation', 'complementarity'),
+    'future_directions': ('direction', 'basis', 'question'),
+    'keywords': ('concept', 'cn', 'en_synonyms', 'boolean', 'use'),
+}
+
+
 def _normalize_c2_aliases(data):
     if not isinstance(data, dict):
         return data
+    for section, keys in _C2_SECTION_KEYS.items():
+        rows = data.get(section)
+        if not isinstance(rows, list):
+            continue
+        normalized = []
+        for row in rows:
+            if isinstance(row, dict):
+                normalized.append(row)
+            elif isinstance(row, (list, tuple)):
+                normalized.append(dict(zip(keys, row)))
+        data[section] = normalized
     for section in ('comparison', 'synthesis', 'route_comparison', 'gaps', 'future_directions'):
         for row in data.get(section) or []:
             if not isinstance(row, dict):
@@ -2770,7 +2791,40 @@ def _rebuild_c2_body(task):
         return None
 
 
+_COMPONENT_ROW_SECTIONS = {
+    'A': ('landscape', 'gaps', 'directions'),
+    'A_DIALOGUE': ('landscape', 'gaps', 'topic_groups'),
+    'B': ('assets', 'mappings', 'innovations'),
+    'C1': ('paragraph_cards', 'gaps'),
+    'D': ('progress', 'method_comparison', 'reading_cards', 'ranking'),
+}
+
+
+def _sanitize_component_rows(data, mode):
+    if not isinstance(data, dict):
+        raise WritingInputError(f'{mode} components must be an object')
+    if mode == 'C2':
+        data = _normalize_c2_aliases(data)
+    for section in _COMPONENT_ROW_SECTIONS.get(mode, ()):
+        rows = data.get(section)
+        if rows is None:
+            continue
+        if not isinstance(rows, list):
+            raise WritingInputError(f'{mode} {section} must be a list')
+        data[section] = [row for row in rows if isinstance(row, dict)]
+    if mode == 'A_DIALOGUE':
+        groups = data.get('topic_groups') or []
+        for group in groups:
+            slots = group.get('slots')
+            if isinstance(slots, list):
+                group['slots'] = [slot for slot in slots if isinstance(slot, dict)]
+    if mode == 'B' and data.get('chain') is not None and not isinstance(data.get('chain'), dict):
+        raise WritingInputError('mode B chain must be an object')
+    return data
+
+
 def _validate_component_shape(task, mode):
+    task.component_data = _sanitize_component_rows(task.component_data, mode)
     data = task.component_data
     if mode == 'A_DIALOGUE':
         if not 3 <= len(data.get('gaps', [])) <= 5:
@@ -2792,17 +2846,29 @@ def _validate_component_shape(task, mode):
                 if required - set(slot):
                     raise WritingInputError('A_DIALOGUE topic slot is missing required fields')
     elif mode == 'A':
+        if not data.get('landscape'):
+            raise WritingInputError('mode A requires landscape rows')
         if not 3 <= len(data.get('directions', [])) <= 5:
             raise WritingInputError('mode A requires 3–5 direction cards')
         if not 3 <= len(data.get('gaps', [])) <= 5:
             raise WritingInputError('mode A requires 3–5 gap evidence rows')
     elif mode == 'B':
         required = {'研究需求', '已有进展', '现有不足', '关键科学问题', '项目切入点', '预期贡献'}
-        if set(data.get('chain', {})) != required:
+        chain = data.get('chain')
+        if not isinstance(chain, dict) or set(chain) != required:
             raise WritingInputError('mode B requires a complete six-link chain')
+        if not all(isinstance(row, dict) for row in chain.values()):
+            raise WritingInputError('mode B chain links must be objects')
+        if not isinstance(data.get('demand'), dict):
+            raise WritingInputError('mode B requires a demand object')
+        for key in ('assets', 'mappings', 'innovations'):
+            if not data.get(key):
+                raise WritingInputError(f'mode B requires {key} rows')
     elif mode == 'C1':
         if not 4 <= len(data.get('paragraph_cards', [])) <= 6:
             raise WritingInputError('mode C1 requires 4–6 paragraph cards')
+        if not data.get('gaps'):
+            raise WritingInputError('mode C1 requires gap evidence rows')
     elif mode == 'C2':
         if not data.get('comparison') or not data.get('gaps'):
             raise WritingInputError('mode C2 requires comparison and gap rows')
@@ -2830,8 +2896,14 @@ def _validate_component_shape(task, mode):
                         f'mode C2 {label} row {index} requires evidence refs'
                     )
     elif mode == 'D':
+        for key in ('progress', 'method_comparison', 'ranking'):
+            if not data.get(key):
+                raise WritingInputError(f'mode D requires {key} rows')
         if not 3 <= len(data.get('reading_cards', [])) <= 5:
             raise WritingInputError('mode D requires 3–5 reading cards')
+        questions = data.get('discussion_questions')
+        if not isinstance(questions, list) or not questions:
+            raise WritingInputError('mode D requires discussion questions')
     elif mode == 'E':
         if not str(data.get('markdown') or '').strip():
             raise WritingInputError('mode E requires a markdown component')
@@ -3635,6 +3707,7 @@ class WritingService:
                 generated = self._generate_components(
                     task, strict=attempt > 0, rework_feedback=feedback,
                 )
+                generated = _sanitize_component_rows(generated, mode)
                 if mode == 'D':
                     repaired = _repair_d_components(generated, task.papers)
                     if repaired != generated:
@@ -3679,11 +3752,11 @@ class WritingService:
                         },
                     ))
                 return components
-            except (WritingInputError, ValueError) as error:
+            except (WritingInputError, ValueError, AttributeError, TypeError) as error:
                 last_error = error
                 last_candidate = task.component_data
                 task.component_data = None
-                attempt_errors.append(str(error)[:300])
+                attempt_errors.append(f'{type(error).__name__}: {str(error)[:300]}')
                 task.events.append(WritingEvent(
                     kind='component_rework',
                     payload={

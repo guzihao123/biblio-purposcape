@@ -717,6 +717,74 @@ def test_c2_unbacked_inline_citations_are_removed_from_synthesis():
     assert '[1]' not in row['progress']
 
 
+def test_c2_list_rows_are_normalized_before_render(tmp_path):
+    data = component_data('C2')
+    data['synthesis'] = [
+        ['方向一', '已有进展', '代表方法', '适用场景', '局限'],
+        ['方向二', '已有进展', '代表方法', '适用场景', '局限'],
+    ]
+    data['route_comparison'] = [
+        ['路线一', '问题', '性能', '条件', '局限', '互补'],
+        ['路线二', '问题', '性能', '条件', '局限', '互补'],
+    ]
+    data['future_directions'] = [
+        ['未来方向一', '依据', '问题'],
+        ['未来方向二', '依据', '问题'],
+    ]
+    data['keywords'] = [['概念', '中文词', '英文词', '布尔式', '用途']]
+    task = make_task('C2', tmp_path, component_data=data)
+
+    output = WritingService(workspace_root=tmp_path).produce_components(task)
+
+    assert '## 不同研究方向的综合分析' in output.markdown
+    assert '## 主要技术路线比较' in output.markdown
+    assert '## 未来研究方向' in output.markdown
+
+
+def test_c2_list_sections_stay_rebuildable(tmp_path):
+    data = component_data('C2')
+    data['synthesis'] = [
+        ['方向一', '已有进展', '代表方法', '适用场景', '局限'],
+        ['方向二', '已有进展', '代表方法', '适用场景', '局限'],
+    ]
+    data['route_comparison'] = [
+        ['路线一', '问题', '性能', '条件', '局限', '互补'],
+        ['路线二', '问题', '性能', '条件', '局限', '互补'],
+    ]
+    task = make_task('C2', tmp_path, component_data=data)
+
+    rebuilt = _rebuild_c2_body(task)
+
+    assert rebuilt is not None
+    assert _c2_body_shape_errors(rebuilt.text, check_count=True) == []
+
+
+@pytest.mark.parametrize(
+    ('mode', 'section'),
+    [
+        ('A', 'directions'),
+        ('B', 'assets'),
+        ('C1', 'paragraph_cards'),
+        ('D', 'reading_cards'),
+        ('A_DIALOGUE', 'topic_groups'),
+    ],
+)
+def test_non_object_component_rows_raise_input_error(mode, section, tmp_path):
+    data = component_data(mode)
+    data[section] = [['malformed-row']]
+    task = make_task(mode, tmp_path, component_data=data)
+
+    with pytest.raises(WritingInputError):
+        WritingService(workspace_root=tmp_path).produce_components(task)
+
+
+def test_c2_top_level_list_components_raise_input_error(tmp_path):
+    task = make_task('C2', tmp_path, component_data=[])
+
+    with pytest.raises(WritingInputError):
+        WritingService(workspace_root=tmp_path).produce_components(task)
+
+
 def test_c2_rebuild_backfills_gap_evidence_and_uses_aliases(tmp_path):
     data = component_data('C2')
     data['comparison'][0]['core_method'] = data['comparison'][0].pop('method')
