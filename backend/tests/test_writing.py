@@ -11,8 +11,10 @@ from app.writing import (
     _b_body_shape_errors,
     _b_word_count,
     _c1_body_shape_errors,
+    _c1_word_count,
     _normalize_b_headings,
     _normalize_c2_aliases,
+    _rebuild_c1_body,
     _rebuild_c2_body,
     _render_b,
     _repair_c1_body,
@@ -543,6 +545,35 @@ def test_c1_repair_preserves_unstructured_model_prose(tmp_path):
     assert 'Research Gap 分析表' in repaired
     for paragraph in paragraphs:
         assert paragraph in repaired
+
+
+def test_c1_empty_card_claims_get_nonempty_fallback(tmp_path):
+    data = component_data('C1')
+    data['paragraph_cards'][3]['claim'] = ''
+    data['paragraph_cards'][4]['claim'] = ''
+    task = make_task('C1', tmp_path, component_data=data)
+
+    rebuilt = _rebuild_c1_body(task)
+
+    assert rebuilt is not None
+    assert _c1_body_shape_errors(rebuilt.text) == []
+    assert '本文拟围绕上述不足设计研究思路' in rebuilt.text
+    assert '本文拟形成可追溯的研究贡献' in rebuilt.text
+
+
+def test_c1_long_component_claims_are_compacted_into_word_range(tmp_path):
+    data = component_data('C1')
+    long_claim = '该方向需要同时核对方法、数据、样本与证据边界，并保留可追溯的摘要依据。' * 6
+    for card in data['paragraph_cards']:
+        card['claim'] = long_claim
+    data['gaps'][0]['limitation'] = long_claim
+    data['gaps'][0]['response'] = long_claim
+    task = make_task('C1', tmp_path, component_data=data)
+
+    repaired = _repair_c1_body('', task)
+
+    assert _c1_body_shape_errors(repaired) == []
+    assert 800 <= _c1_word_count(repaired) <= 1200
 
 
 def test_c2_without_user_results_contains_comparison_template_and_no_invented_findings(tmp_path):

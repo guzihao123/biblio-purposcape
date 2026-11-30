@@ -1161,8 +1161,35 @@ def _whole_text(value):
     return text
 
 
+_C1_CLAIM_FALLBACKS = {
+    '背景重要性': '该研究方向对本文所关注的问题具有背景意义，并为后续论证提供起点。',
+    '研究进展': '池内研究已围绕该方向形成可核验的进展，并提供了方法与证据线索。',
+    '现有研究不足': '现有研究仍存在方法、数据或证据边界，需要本文进一步回应。',
+    '研究思路与方法': '本文拟围绕上述不足设计研究思路、数据范围与验证方法。',
+    '研究贡献': '本文拟形成可追溯的研究贡献，并明确结论适用的证据边界。',
+}
+
+
+def _c1_short(value, limit=70):
+    text = _whole_text(value)
+    if len(text) <= limit:
+        return text
+    first = re.split(r'(?<=[。！？!?])', text)[0].strip()
+    if 20 <= len(first) <= limit:
+        return first
+    return text[:limit].rstrip('，；,; ') + '。'
+
+
+def _c1_claim(card):
+    claim = _whole_text(card.get('claim') if isinstance(card, dict) else '')
+    if claim:
+        return _c1_short(claim, 70)
+    function = str((card or {}).get('function') or '').strip()
+    return _C1_CLAIM_FALLBACKS.get(function, '本节围绕研究问题展开分析，并保留证据边界。')
+
+
 def _render_c1_card(card):
-    return f"### 段落卡·{card['function']}\n- 核心论点：{_whole_text(card['claim'])} {_evidence_refs(card['evidence'])}"
+    return f"### 段落卡·{card['function']}\n- 核心论点：{_c1_claim(card)} {_evidence_refs(card['evidence'])}"
 
 
 def _render_c1(data):
@@ -1194,7 +1221,7 @@ def _c1_word_count(text):
 
 def _c1_card_paragraph(card, quote_limit):
     refs = _evidence_refs(card.get('evidence') or [])
-    parts = [_whole_text(card.get('claim')) + (' ' + refs if refs else '')]
+    parts = [_c1_claim(card) + (' ' + refs if refs else '')]
     used = 0
     for item in card.get('evidence') or []:
         for ref, quote in (item.get('quotes') or {}).items():
@@ -1218,12 +1245,12 @@ def _render_c1_body(task, original_text, quote_limit):
         '|---|---|---|---|---|',
     ])
     for row in gaps:
-        direction = _whole_text(row.get('direction') or row.get('gap'))
-        progress = _whole_text(row.get('progress') or '池内已有相关研究')
-        limitation = _whole_text(row.get('limitation') or row.get('gap'))
+        direction = _c1_short(row.get('direction') or row.get('gap'), 70)
+        progress = _c1_short(row.get('progress') or '池内已有相关研究', 40)
+        limitation = _c1_short(row.get('limitation') or row.get('gap'), 70)
         lines.append(
             f"| {direction} | {progress} | {limitation} | {_evidence_refs(row['evidence'])} | "
-            f"{_whole_text(row.get('response'))} |"
+            f"{_c1_short(row.get('response'), 70)} |"
         )
     lines.extend(['', '## 完整引言', ''])
     for index, card in enumerate(cards[:5], 1):
