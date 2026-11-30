@@ -579,6 +579,45 @@ def test_c1_long_component_claims_are_compacted_into_word_range(tmp_path):
     assert 800 <= _c1_word_count(repaired) <= 1200
 
 
+def test_c1_compaction_keeps_intro_claims_instead_of_label_only(tmp_path):
+    data = component_data('C1')
+    claims = [
+        '道路交通事故伤害是全球重大公共健康与交通安全问题，识别严重程度致因是提升事故预测与干预有效性的基础。',
+        '已有研究沿统计建模、机器学习、空间分析与可解释性路线推进事故严重程度预测，并报告了不同场景下的因素差异。',
+        '现有研究仍存在方法比较不充分、特征交互分析不足、严重程度分层与空间模式脱节以及类别不平衡等具体不足。',
+        '本研究拟把多源人车路环境因素纳入统一框架，结合统计建模、机器学习分类、特征重要性与分层验证识别关键致因。',
+        '本文预计贡献在于形成可复现的致因清单与可解释风险评估方法，并明确结论适用的数据与证据边界。',
+    ]
+    for card, claim in zip(data['paragraph_cards'], claims):
+        card['claim'] = claim
+    long_gap = '既有研究虽按人车路环境分维建模，但道路与环境特征交互、严重程度分层和跨场景验证仍缺少统一口径与可比证据。'
+    data['gaps'] = [
+        {
+            'direction': f'研究方向{i}：{long_gap}',
+            'progress': '池内已有相关研究。',
+            'limitation': f'现有不足：{long_gap}',
+            'response': '本文将多源因素纳入统一可解释框架，并保留证据边界。' * 2,
+            'evidence': [EVIDENCE, SECOND_EVIDENCE],
+        }
+        for i in range(4)
+    ]
+    task = make_task('C1', tmp_path, component_data=data)
+
+    rebuilt = _rebuild_c1_body(task)
+
+    assert rebuilt is not None
+    assert _c1_body_shape_errors(rebuilt.text) == []
+    assert 800 <= _c1_word_count(rebuilt.text) <= 1200
+    intro = rebuilt.text.split('## 完整引言', 1)[1].split('## 写作逻辑', 1)[0]
+    paragraphs = [
+        part.strip() for part in intro.split('\n\n')
+        if part.strip() and not part.lstrip().startswith(('#', '|'))
+    ]
+    for paragraph in paragraphs:
+        assert _c1_word_count(paragraph) >= 20
+        assert '。' in paragraph.split('**', 2)[-1]
+
+
 def test_c1_verbose_components_keep_shape_and_word_range(tmp_path):
     data = component_data('C1')
     long_text = '该方向需要同时核对方法、数据、样本与证据边界，并保留可追溯的摘要依据。' * 3

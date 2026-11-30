@@ -1280,6 +1280,76 @@ def _render_c1_body(task, original_text, quote_limit):
     return '\n'.join(lines).strip() + '\n'
 
 
+def _render_c1_body_compact(task):
+    """Structure-first C1 fallback with tight caps so compaction never strips the prose claims."""
+    data = task.component_data if isinstance(task.component_data, dict) else {}
+    functions = ('背景重要性', '研究进展', '现有研究不足', '研究思路与方法', '研究贡献')
+    cards = list(data.get('paragraph_cards') or [])
+    rows = []
+    for index, function in enumerate(functions):
+        card = dict(cards[index]) if index < len(cards) and isinstance(cards[index], dict) else {}
+        card['function'] = str(card.get('function') or function)
+        card.setdefault('claim', _C1_CLAIM_FALLBACKS[function])
+        card.setdefault('evidence', [])
+        rows.append(card)
+    gaps = [dict(row) for row in (data.get('gaps') or []) if isinstance(row, dict)]
+    if not gaps:
+        gaps = [{
+            'direction': '现有研究不足',
+            'progress': '池内已有相关研究',
+            'limitation': _c1_short(rows[2].get('claim'), 40),
+            'response': _c1_short(rows[3].get('claim'), 40),
+            'evidence': list(rows[2].get('evidence') or []) + list(rows[3].get('evidence') or []),
+        }]
+
+    lines = ['# 引言', '', '## 引言逻辑框架与段落卡', '']
+    for card in rows:
+        claim = _c1_short(card.get('claim'), 45)
+        refs = _evidence_refs(card.get('evidence') or [])
+        lines.extend([f"### 段落卡·{card['function']}\n- 核心论点：{claim} {refs}".rstrip(), ''])
+    lines.extend([
+        '## Research Gap 分析表', '',
+        '| 研究方向 | 已有进展 | 现有不足 | 文献证据 | 与本文研究问题的联系 |',
+        '|---|---|---|---|---|',
+    ])
+    for row in gaps:
+        lines.append(
+            f"| {_c1_short(row.get('direction') or row.get('gap'), 30)} | "
+            f"{_c1_short(row.get('progress') or '池内已有相关研究', 14)} | "
+            f"{_c1_short(row.get('limitation') or row.get('gap'), 30)} | "
+            f"{_evidence_refs(row.get('evidence') or [])} | "
+            f"{_c1_short(row.get('response'), 30)} |"
+        )
+    lines.extend(['', '## 完整引言', ''])
+    for index, card in enumerate(rows, 1):
+        claim = _c1_short(card.get('claim'), 50)
+        refs = _evidence_refs(card.get('evidence') or [])
+        paragraph = f'{claim} {refs}'.strip()
+        if index == 3:
+            gap = gaps[0]
+            paragraph = (
+                f'现有研究不足：{_c1_short(gap.get("limitation") or gap.get("gap"), 40)} '
+                f'{_evidence_refs(gap.get("evidence") or [])}。{paragraph}'
+            )
+        elif index == 4:
+            paragraph = (
+                f'本研究拟采用以下思路回应研究空白：'
+                f'{_c1_short(gaps[0].get("response"), 40)}。{paragraph}'
+            )
+        elif index == 5:
+            paragraph = f'本文预计贡献如下：{paragraph}'
+        if _c1_word_count(paragraph) < 20:
+            paragraph += ' ' + _C1_CLAIM_FALLBACKS[card['function']]
+        lines.extend([f'**{card["function"]}。** {paragraph}', ''])
+    lines.extend([
+        '## 写作逻辑和学术质量检查', '',
+        '本引言按背景、进展、不足、本文思路与贡献五段组织；文献事实仅依据池内摘要，分析判断已单独标明。',
+        '',
+        '## 参考文献', '',
+    ])
+    return '\n'.join(lines).strip() + '\n'
+
+
 def _c1_body_shape_errors(text):
     """镜像 verify_delivery.py --mode C1 的机械结构口径（不含引文台账类检查）。"""
     errors = []
@@ -1594,6 +1664,12 @@ def _rebuild_c1_body(task):
         text = _label_abstract_citations(text, evidence)
         text = _c1_fit_body(text, task)
         text = _label_abstract_citations(text, evidence)
+        if _c1_body_shape_errors(text):
+            text = _render_c1_body_compact(task)
+            evidence = _ensure_pool_ledger(evidence, task.papers, text)
+            text = _label_abstract_citations(text, evidence)
+            text = _c1_fit_body(text, task)
+            text = _label_abstract_citations(text, evidence)
         if _c1_body_shape_errors(text):
             return None
         _validate_citation_coverage(text, evidence)
