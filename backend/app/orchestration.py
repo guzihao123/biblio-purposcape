@@ -199,6 +199,14 @@ def _replace_c2_gap_table(body, c1_rows, c2_rows, citation_map):
         for row in c2_rows
     }
     data_lines = []
+    cited = {int(ref) for ref in re.findall(r'\[(\d+)\]', body.split('## 参考文献')[0])}
+
+    def cited_displays(refs):
+        return [
+            ref_to_display[ref] for ref in refs
+            if ref in ref_to_display and ref_to_display[ref] in cited
+        ]
+
     for row in c1_rows:
         matched = existing.get((
             _normalized_paragraph(row['direction']),
@@ -207,16 +215,24 @@ def _replace_c2_gap_table(body, c1_rows, c2_rows, citation_map):
             _normalized_paragraph(row['direction'])[:12],
             _normalized_paragraph(row['limitation'])[:12],
         ))
-        tail = (matched or {}).get('tail') or '如何进一步验证该方向并明确证据边界（据摘要）'
-        mapped = [ref_to_display[ref] for ref in row['refs'] if ref in ref_to_display]
-        if matched and len(mapped) < len(tuple(row['refs'])):
-            fallback = [ref_to_display[ref] for ref in matched['refs'] if ref in ref_to_display]
-            if len(fallback) > len(mapped):
-                mapped = fallback
-        if not mapped:
-            continue
-        evidence = ''.join(f'[{display}]' for display in mapped)
-        cells = [row['direction'], row['progress'], row['limitation'], evidence, tail]
+        if matched is not None:
+            displays = cited_displays(row['refs']) or cited_displays(matched['refs'])
+            if not displays:
+                continue
+            evidence = ''.join(f'[{display}]' for display in displays)
+            cells = [
+                matched['direction'], matched['progress'], matched['limitation'],
+                evidence, matched['tail'],
+            ]
+        else:
+            displays = cited_displays(row['refs'])
+            if not displays:
+                continue
+            evidence = ''.join(f'[{display}]' for display in displays)
+            cells = [
+                row['direction'], row['progress'], row['limitation'],
+                evidence, '如何进一步验证该方向并明确证据边界（据摘要）',
+            ]
         data_lines.append('| ' + ' | '.join(cells) + ' |\n')
 
     lines = body.splitlines(keepends=True)
@@ -295,9 +311,15 @@ def _replace_long_paragraph(text, normalized, replacement, citation_map=None):
     return ''.join(parts)
 
 
-def _c2_gaps_from_c1(c1_text, c1_data):
+def _c2_gaps_from_c1(c1_text, c1_data, c1_citation_map=None):
     """Build C2 gap rows from C1's canonical table so linkage needs no late citation rewrite."""
     rows = _research_gap_rows(c1_text, 'C1')
+    display_to_ref = {}
+    for display, ref in ((c1_citation_map or {}).get('display_to_ref') or {}).items():
+        try:
+            display_to_ref[int(display)] = int(ref)
+        except (TypeError, ValueError):
+            continue
     by_ref = {}
     for gap in (c1_data or {}).get('gaps') or []:
         if not isinstance(gap, dict):
@@ -312,7 +334,7 @@ def _c2_gaps_from_c1(c1_text, c1_data):
                     continue
     result = []
     for row in rows:
-        refs = sorted(set(row['refs']))
+        refs = sorted({display_to_ref.get(ref, ref) for ref in row['refs']})
         result.append({
             'direction': row['direction'],
             'progress': row['progress'],
@@ -1171,7 +1193,12 @@ class Orchestrator:
             ):
                 c1_text = written['C1'].body_path.read_text(encoding='utf-8')
                 c1_data = getattr(written['C1'].components, 'data', {}) or {}
-                c2_gaps = _c2_gaps_from_c1(c1_text, c1_data)
+                c1_map_path = self.artifact_root / f'{task.id}-C1' / 'citation_map.json'
+                c1_map = (
+                    json.loads(c1_map_path.read_text(encoding='utf-8'))
+                    if c1_map_path.exists() else None
+                )
+                c2_gaps = _c2_gaps_from_c1(c1_text, c1_data, c1_map)
                 if c2_gaps:
                     writing_task.c1_gaps = c2_gaps
             output = writing.produce(writing_task)

@@ -800,7 +800,7 @@ def test_replace_c2_gap_table_skips_unmapped_refs_and_labels_tail():
         '| 研究方向 | 已有进展 | 现有不足 | 文献证据 | 可深入研究的问题 |\n'
         '|---|---|---|---|---|\n'
         '| 方向甲 | 进展 | 不足 | [1] | 问题甲 |\n\n'
-        '## 未来研究方向\n\n后续。\n'
+        '## 未来研究方向\n\n后续。[2]\n'
     )
     c1_rows = [
         {'direction': '方向甲', 'progress': '进展', 'limitation': '不足', 'refs': (1,), 'tail': '问题甲'},
@@ -865,3 +865,51 @@ def test_c2_render_keeps_all_gap_rows(tmp_path):
         if line.startswith('|') and '---' not in line and '研究方向' not in line
     ]
     assert len(data_rows) == len(data['gaps'])
+
+
+def test_replace_c2_gap_table_prefers_cited_displays_and_keeps_matched_cells():
+    from app.orchestration import _replace_c2_gap_table
+
+    body = (
+        '# t\n\n## 研究空白分析表\n\n'
+        '| 研究方向 | 已有进展 | 现有不足 | 文献证据 | 可深入研究的问题 |\n'
+        '|---|---|---|---|---|\n'
+        '| 方向甲 | 进展甲 | 不足甲 | [1] | 问题甲（据摘要） |\n\n'
+        '## 完整综述文本\n\n综述正文。[2]\n'
+    )
+    c1_rows = [
+        {'direction': '方向甲', 'progress': '进展甲', 'limitation': '不足甲', 'refs': (7,), 'tail': '问题甲'},
+        {'direction': '方向乙', 'progress': '进展乙', 'limitation': '不足乙', 'refs': (8,), 'tail': '问题乙'},
+    ]
+    c2_rows = [
+        {'direction': '方向甲', 'progress': '进展甲', 'limitation': '不足甲', 'refs': (1,), 'tail': '问题甲（据摘要）'},
+    ]
+    citation_map = {
+        'display_to_ref': {'1': 1, '2': 2, '7': 7, '8': 8},
+        'ref_to_display': {'1': 1, '2': 2, '7': 7, '8': 8},
+    }
+
+    replaced = _replace_c2_gap_table(body, c1_rows, c2_rows, citation_map)
+
+    assert '[7]' not in replaced
+    assert '[8]' not in replaced
+    assert '方向甲' in replaced
+    assert '方向乙' not in replaced
+    assert '进展甲' in replaced
+
+
+def test_c2_gaps_from_c1_maps_display_refs_to_pool_refs():
+    from app.orchestration import _c2_gaps_from_c1
+
+    c1_text = (
+        '# C1\n\n## Research Gap 分析表\n\n'
+        '| 研究方向 | 已有进展 | 现有不足 | 文献证据 | 与本文研究问题的联系 |\n'
+        '|---|---|---|---|---|\n'
+        '| 高精度机器学习模型与可解释规则模型之间存在权衡 | 已有进展 | 难以解释 | [3] | 联系甲 |\n'
+    )
+    c1_data = {'gaps': [{'evidence': [{'claim': 'x', 'refs': [22], 'quotes': {'22': 'q'}}]}]}
+
+    rows = _c2_gaps_from_c1(c1_text, c1_data, {'display_to_ref': {'3': 22}})
+
+    assert rows[0]['evidence_text'] == '[22]'
+    assert rows[0]['evidence'][0]['refs'] == [22]
