@@ -1348,3 +1348,25 @@ def test_quote_repair_substitutes_verbatim_abstract_sentence():
     items = [{'claim': 'calibrated model loss', 'refs': [1], 'quotes': {'1': 'paraphrased not verbatim'}}]
     out = _audit_items_with_quote_repair(auditor, items, PAPERS)
     assert out and out[0]['quote'] in PAPERS[0]['abstract']
+
+
+def test_c2_gaps_from_c1_backfills_evidence_before_validation():
+    from app.orchestration import _c2_gaps_from_c1
+    from app.writing import _backfill_c2_row_evidence
+
+    c1_text = '\n'.join([
+        '## Research Gap 分析表',
+        '',
+        '| 研究方向 | 已有进展 | 现有不足 | 文献证据 | 与本文研究问题的联系 |',
+        '|---|---|---|---|---|',
+        '| 方向A | 进展A | 不足A | [1] | 回应A |',
+        '',
+    ])
+    rows = _c2_gaps_from_c1(c1_text, {'gaps': []})
+    assert rows[0]['evidence'] == []
+
+    data, filled = _backfill_c2_row_evidence({'gaps': rows}, PAPERS)
+
+    assert filled == 1
+    assert data['gaps'][0]['evidence']
+    assert data['gaps'][0]['evidence'][0]['refs'] == [1]
