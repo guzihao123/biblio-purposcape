@@ -12,7 +12,9 @@ from app.writing import (
     WritingInputError,
     WritingService,
     WritingTask,
+    _a_body_shape_errors,
     _a_word_count,
+    _rebuild_a_body,
     _b_body_shape_errors,
     _b_word_count,
     _c1_body_shape_errors,
@@ -1643,3 +1645,26 @@ def test_a_verbose_model_body_falls_back_into_word_range(tmp_path):
 
     assert 1500 <= _a_word_count(output.body) <= 2500
     assert '降级交付' not in output.body
+
+
+def test_a_verbose_components_rebuild_within_range(tmp_path):
+    data = copy.deepcopy(component_data('A'))
+    long_text = '该方向围绕事故致因与风险评估展开，需要在证据边界内继续验证并比较多源数据口径是否一致。' * 6
+    for direction in data['directions']:
+        direction.update({
+            'core_question': long_text, 'data_availability': long_text,
+            'research_value': long_text, 'feasibility': long_text,
+            'innovation_potential': long_text, 'implementation_difficulty': long_text,
+            'risk': long_text,
+        })
+    for gap in data['gaps']:
+        gap.update({'gap': long_text, 'reason': long_text})
+    for row in data['landscape']:
+        row.update({'direction': long_text, 'share': long_text, 'venues': long_text})
+    task = make_task('A', tmp_path, component_data=data)
+
+    rebuilt = _rebuild_a_body(task)
+
+    assert rebuilt is not None
+    assert 1500 <= _a_word_count(rebuilt.text) <= 2500
+    assert _a_body_shape_errors(rebuilt.text) == []

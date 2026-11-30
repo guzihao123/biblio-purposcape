@@ -417,21 +417,28 @@ def _evidence_refs(items):
     return _refs(refs)
 
 
-def _render_a_direction(direction):
+def _render_a_direction(direction, clip=None):
     rank = direction.get('rank')
     marker = f'第 {rank} 推荐' if rank != 3 else f'储备方向（第 {rank} 推荐）'
+
+    def part(value):
+        s = str(value if value is not None else '').strip()
+        if clip and len(s) > clip:
+            return s[:clip].rstrip('，；,; ') + '。'
+        return s
+
     lines = [
         f"### 方向卡·{direction['title']}｜{marker}",
-        f"- 核心研究问题：{direction['core_question']}",
-        f"- 数据可得性：{direction['data_availability']}",
-        f"- 研究价值：{direction['research_value']}",
-        f"- 可行性：{direction['feasibility']}",
-        f"- 创新潜力：{direction['innovation_potential']}",
-        f"- 实施难度：{direction['implementation_difficulty']}",
-        f"- 主要风险：{direction['risk']}",
+        f"- 核心研究问题：{part(direction['core_question'])}",
+        f"- 数据可得性：{part(direction['data_availability'])}",
+        f"- 研究价值：{part(direction['research_value'])}",
+        f"- 可行性：{part(direction['feasibility'])}",
+        f"- 创新潜力：{part(direction['innovation_potential'])}",
+        f"- 实施难度：{part(direction['implementation_difficulty'])}",
+        f"- 主要风险：{part(direction['risk'])}",
     ]
     if direction.get('first_reason'):
-        lines.append(f"- 第 1 推荐理由：{direction['first_reason']}")
+        lines.append(f"- 第 1 推荐理由：{part(direction['first_reason'])}")
     return '\n'.join(lines)
 
 
@@ -596,6 +603,8 @@ def _render_a_body(task, clip=None):
             if clip and len(s) > clip:
                 return s[:clip].rstrip('，；,; ') + '。'
             return s
+
+        compact = clip is not None and clip <= 120
         evidence = EvidenceAuditor(task.papers).audit_data(data)
         overview = getattr(task, 'search_overview', {}) or {}
         lines = [
@@ -625,7 +634,7 @@ def _render_a_body(task, clip=None):
             )
         lines.extend(['', '## 方向卡与排序', ''])
         for direction in directions:
-            lines.extend([_render_a_direction(direction), ''])
+            lines.extend([_render_a_direction(direction, clip), ''])
 
         boundary = (
             '## 证据边界与阅读深度说明\n\n'
@@ -639,19 +648,20 @@ def _render_a_body(task, clip=None):
                 f" [{evidence[0]['ref']}]，但摘要未给出可直接迁移到本项目场景的参数。"
             )
         lines.extend(['', boundary])
-        for direction in directions:
-            refs = _evidence_refs(direction.get('evidence') or [])
-            lines.extend([
-                '',
-                f"### {direction.get('title', '未命名方向')}评估说明",
-                (
-                    f"该方向的核心研究问题是{field(direction.get('core_question'))}；"
-                    f"数据可得性为{field(direction.get('data_availability'))}。"
-                    f"研究价值为{field(direction.get('research_value'))}，可行性为{field(direction.get('feasibility'))}，"
-                    f"创新潜力为{field(direction.get('innovation_potential'))}，实施难度为{field(direction.get('implementation_difficulty'))}；"
-                    f"文献依据 {refs or '未记录'}（分析）。"
-                ),
-            ])
+        if not compact:
+            for direction in directions:
+                refs = _evidence_refs(direction.get('evidence') or [])
+                lines.extend([
+                    '',
+                    f"### {direction.get('title', '未命名方向')}评估说明",
+                    (
+                        f"该方向的核心研究问题是{field(direction.get('core_question'))}；"
+                        f"数据可得性为{field(direction.get('data_availability'))}。"
+                        f"研究价值为{field(direction.get('research_value'))}，可行性为{field(direction.get('feasibility'))}，"
+                        f"创新潜力为{field(direction.get('innovation_potential'))}，实施难度为{field(direction.get('implementation_difficulty'))}；"
+                        f"文献依据 {refs or '未记录'}（分析）。"
+                    ),
+                ])
         if directions:
             first = directions[0]
             lines.extend([
@@ -669,9 +679,9 @@ def _render_a_body(task, clip=None):
             for direction in directions:
                 refs = _evidence_refs(direction.get('evidence') or [])
                 lines.append(
-                    f"- {direction.get('title', '未命名方向')}：核心问题为{direction.get('core_question', '未提供')}，"
-                    f"数据线索为{direction.get('data_availability', '未提供')}，"
-                    f"主要风险为{direction.get('risk', '未提供')}，证据为 {refs or '未记录'}；"
+                    f"- {direction.get('title', '未命名方向')}：核心问题为{field(direction.get('core_question'))}，"
+                    f"数据线索为{field(direction.get('data_availability'))}，"
+                    f"主要风险为{field(direction.get('risk'))}，证据为 {refs or '未记录'}；"
                     '该核验只用于方向排序与可行性判断（分析）。'
                     '正式立项前还需核验数据权限、样本可得性与评价口径；'
                     '若关键数据不可得，则该方向降级为方法复核或储备方向。'
