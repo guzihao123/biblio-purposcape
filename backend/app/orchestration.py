@@ -1164,6 +1164,8 @@ class Orchestrator:
             output = writing.produce(writing_task)
             written[mode] = output
             subtask_dir = self.artifact_root / writing_task.id
+            for dump in sorted(subtask_dir.glob('failure_context_*.json')):
+                shutil.copyfile(dump, task_dir / f'{mode}_{dump.name}')
             delivery_task = DeliveryTask(
                 id=writing_task.id,
                 mode=mode,

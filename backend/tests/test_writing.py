@@ -1,6 +1,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import copy
 import json
 
 import pytest
@@ -1568,3 +1569,60 @@ def test_d_reading_card_ref_shape_is_input_error(tmp_path):
 
     with pytest.raises(WritingInputError):
         WritingService(workspace_root=tmp_path).produce_components(task)
+
+
+def test_c2_evidence_quotes_as_list_is_input_error(tmp_path):
+    data = copy.deepcopy(component_data('C2'))
+    quotes = data['comparison'][0]['evidence'][0]['quotes']
+    data['comparison'][0]['evidence'][0]['quotes'] = list(quotes.values()) * 2
+    task = make_task('C2', tmp_path, component_data=data)
+
+    with pytest.raises(WritingInputError):
+        WritingService(workspace_root=tmp_path).produce_components(task)
+
+
+def test_component_quotes_as_list_does_not_crash_c1_render(tmp_path):
+    data = copy.deepcopy(component_data('C1'))
+    quotes = data['paragraph_cards'][0]['evidence'][0]['quotes']
+    data['paragraph_cards'][0]['evidence'][0]['quotes'] = list(quotes.values())
+    task = make_task('C1', tmp_path, component_data=data)
+
+    try:
+        WritingService(workspace_root=tmp_path).produce_components(task)
+    except WritingInputError:
+        pass
+
+
+def test_body_evidence_quotes_as_list_degrades_without_crash(tmp_path):
+    class QuotesListModel:
+        def complete_json(self, system_prompt, payload):
+            if payload.get('stage') == 'components':
+                return {'components': component_data('C1')}
+            return {
+                'body': '正文引用 [1]。',
+                'evidence': [{
+                    'claim': 'The calibrated model improved loss estimation.',
+                    'refs': [1],
+                    'quotes': [
+                        'The calibrated model reduced urban flood loss estimation error.',
+                        'The survey describes garage exposure and recovery across three districts.',
+                    ],
+                }],
+            }
+
+    task = make_task('C1', tmp_path, component_data=None)
+    output = WritingService(workspace_root=tmp_path, model=QuotesListModel()).produce(task)
+
+    assert output.body
+    assert (tmp_path / task.id / 'failure_context_body_attempt1.json').exists()
+
+
+def test_c2_evidence_quotes_parallel_list_is_coerced(tmp_path):
+    data = copy.deepcopy(component_data('C2'))
+    quotes = data['comparison'][0]['evidence'][0]['quotes']
+    data['comparison'][0]['evidence'][0]['quotes'] = list(quotes.values())
+    task = make_task('C2', tmp_path, component_data=data)
+
+    output = WritingService(workspace_root=tmp_path).produce_components(task)
+
+    assert '## 文献比较表' in output.markdown

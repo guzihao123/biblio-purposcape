@@ -20,7 +20,10 @@ def _refs(item):
                 refs.add(int(value))
             except (TypeError, ValueError):
                 pass
-        for key in (evidence.get('quotes') or {}).keys():
+        quotes = evidence.get('quotes')
+        if not isinstance(quotes, dict):
+            continue
+        for key in quotes.keys():
             try:
                 refs.add(int(key))
             except (TypeError, ValueError):

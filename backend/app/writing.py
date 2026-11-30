@@ -305,6 +305,24 @@ class WritingOutput:
     evidence: list
 
 
+def _evidence_quotes(item):
+    quotes = item.get('quotes')
+    refs = item.get('refs') or []
+    if isinstance(quotes, list):
+        if (
+            isinstance(refs, list)
+            and len(quotes) == len(refs)
+            and all(isinstance(quote, str) for quote in quotes)
+        ):
+            return {str(ref): quote for ref, quote in zip(refs, quotes)}
+        raise WritingInputError('evidence quotes must be an object mapping reference to quote')
+    if quotes is None:
+        return {}
+    if not isinstance(quotes, dict):
+        raise WritingInputError('evidence quotes must be an object mapping reference to quote')
+    return quotes
+
+
 class EvidenceAuditor:
     def __init__(self, papers):
         self.papers = {paper.get('ref_no'): paper for paper in papers}
@@ -317,7 +335,7 @@ class EvidenceAuditor:
                 raise WritingInputError('evidence entries must be objects')
             claim = str(item.get('claim') or '').strip()
             refs = item.get('refs') or []
-            quotes = item.get('quotes') or {}
+            quotes = _evidence_quotes(item)
             if not claim or not isinstance(refs, list) or not refs:
                 raise WritingInputError('evidence requires a claim and at least one reference')
             for ref in refs:
@@ -699,7 +717,7 @@ def _repair_evidence_quotes(items, papers):
             repaired.append(item)
             continue
         item = dict(item)
-        quotes = item.get('quotes') or {}
+        quotes = _evidence_quotes(item)
         claim_words = set(re.findall(r'[A-Za-z\u4e00-\u9fff]{3,}', str(item.get('claim') or '').casefold()))
         new_quotes = {}
         for ref in item.get('refs') or []:
@@ -1249,7 +1267,9 @@ def _c1_card_paragraph(card, quote_limit):
     parts = [_c1_claim(card) + (' ' + refs if refs else '')]
     used = 0
     for item in card.get('evidence') or []:
-        for ref, quote in (item.get('quotes') or {}).items():
+        if not isinstance(item, dict):
+            continue
+        for ref, quote in _evidence_quotes(item).items():
             if used >= quote_limit:
                 break
             parts.append(f'该篇摘要指出：“{_whole_text(quote)}” [{ref}]')
