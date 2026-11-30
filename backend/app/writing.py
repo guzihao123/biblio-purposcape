@@ -4531,6 +4531,18 @@ class WritingService:
                         raise WritingInputError('C1 body structure: ' + '; '.join(shape_errors))
                 if task.mode.upper() not in {'C1', 'C2'}:
                     repaired_text = repair_note + repaired_text
+                if task.mode.upper() == 'A':
+                    shape_errors = _a_body_shape_errors(repaired_text)
+                    if shape_errors:
+                        raise WritingInputError('A body structure: ' + '; '.join(shape_errors))
+                if task.mode.upper() == 'D':
+                    shape_errors = _d_body_shape_errors(repaired_text)
+                    if shape_errors:
+                        raise WritingInputError('D body structure: ' + '; '.join(shape_errors))
+                if task.mode.upper() == 'A_DIALOGUE':
+                    shape_errors = _a_dialogue_shape_errors(repaired_text)
+                    if shape_errors:
+                        raise WritingInputError('A_DIALOGUE body structure: ' + '; '.join(shape_errors))
                 return BodyOutput(text=repaired_text, evidence=valid_evidence)
             except WritingInputError:
                 pass
@@ -4578,6 +4590,14 @@ class WritingService:
                         shape_errors = _a_dialogue_shape_errors(repaired_text)
                         if shape_errors:
                             raise WritingInputError('A_DIALOGUE body structure: ' + '; '.join(shape_errors))
+                    if task.mode.upper() == 'A':
+                        shape_errors = _a_body_shape_errors(repaired_text)
+                        if shape_errors:
+                            raise WritingInputError('A body structure: ' + '; '.join(shape_errors))
+                    if task.mode.upper() == 'D':
+                        shape_errors = _d_body_shape_errors(repaired_text)
+                        if shape_errors:
+                            raise WritingInputError('D body structure: ' + '; '.join(shape_errors))
                     return BodyOutput(text=repaired_text, evidence=evidence)
             except WritingInputError:
                 pass

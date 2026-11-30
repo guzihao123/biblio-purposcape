@@ -1052,7 +1052,8 @@ def test_model_body_unsupported_citation_is_repaired_after_retries(tmp_path):
 
     assert model.body_calls == 2
     assert '[3]' not in output.body
-    assert '引用修复：已移除 1 处无证据编号' in output.body
+    assert '第 1 推荐' in output.body
+    assert 1500 <= _a_word_count(output.body) <= 2500
     assert any(
         event.kind == 'citation_repair' and event.payload.get('stage') == 'body'
         for event in task.events
@@ -1668,3 +1669,19 @@ def test_a_verbose_components_rebuild_within_range(tmp_path):
     assert rebuilt is not None
     assert 1500 <= _a_word_count(rebuilt.text) <= 2500
     assert _a_body_shape_errors(rebuilt.text) == []
+
+
+def test_a_repair_path_falls_back_when_body_exceeds_range(tmp_path):
+    filler = '该方向与领域格局相关，需在证据边界内继续验证（分析）。' * 90
+
+    class LongBodyModel:
+        def complete_json(self, system_prompt, payload):
+            if payload.get('stage') == 'components':
+                return {'components': component_data('A')}
+            return {'body': '领域格局与方向卡正文。\n' + filler + ' [1]', 'evidence': []}
+
+    task = make_task('A', tmp_path, component_data=None)
+    output = WritingService(workspace_root=tmp_path, model=LongBodyModel()).produce(task)
+
+    assert 1500 <= _a_word_count(output.body) <= 2500
+    assert _a_body_shape_errors(output.body) == []
