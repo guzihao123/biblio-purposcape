@@ -1,6 +1,8 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import json
+
 import pytest
 
 from app.writing import (
@@ -1451,3 +1453,118 @@ def test_outline_failure_falls_back_to_components_without_degrading_body(tmp_pat
     assert '降级交付' not in output.body
     assert '研究空白分析表' in output.body
     assert any(event.kind == 'outline_fallback' for event in task.events)
+    dump = tmp_path / task.id / 'failure_context_outline_sample.json'
+    assert dump.exists()
+    payload = json.loads(dump.read_text(encoding='utf-8'))
+    assert payload['error_type'] == 'AttributeError'
+    assert 'component_data' in payload
+
+
+def test_component_failure_dumps_failure_context(tmp_path):
+    class EmptyComponentModel:
+        def complete_json(self, system_prompt, payload):
+            return {'components': {}}
+
+    task = make_task('C1', tmp_path, component_data=None)
+    service = WritingService(workspace_root=tmp_path, model=EmptyComponentModel())
+
+    service.produce(task)
+
+    dump = tmp_path / task.id / 'failure_context_components_attempt1.json'
+    assert dump.exists()
+    payload = json.loads(dump.read_text(encoding='utf-8'))
+    assert payload['stage'] == 'components_attempt1'
+    assert payload['mode'] == 'C1'
+    assert payload['error_type'] == 'WritingInputError'
+    assert 'candidate' in payload
+    assert payload['attempt_errors']
+
+
+def test_body_failure_dumps_failure_context(tmp_path):
+    class BadBodyModel:
+        def complete_json(self, system_prompt, payload):
+            return {'body': '只有一句话。', 'evidence': []}
+
+    task = make_task('C2', tmp_path)
+    WritingService(workspace_root=tmp_path, model=BadBodyModel()).produce(task)
+
+    dumps = sorted((tmp_path / task.id).glob('failure_context_body_attempt*.json'))
+    assert dumps, 'body stage failure should dump a failure context'
+    payload = json.loads(dumps[0].read_text(encoding='utf-8'))
+    assert payload['stage'] == 'body_attempt1'
+    assert payload['error_type'] == 'WritingInputError'
+    assert 'model_result' in payload
+
+
+def test_c2_scope_as_list_does_not_crash_components(tmp_path):
+    data = component_data('C2')
+    data['scope'] = ['事故严重程度', '多源数据']
+    task = make_task('C2', tmp_path, component_data=data)
+
+    output = WritingService(workspace_root=tmp_path).produce_components(task)
+
+    assert '研究主题与检索范围' in output.markdown
+
+
+def test_c2_section_as_dict_fails_as_input_error_not_attribute_error(tmp_path):
+    data = component_data('C2')
+    data['comparison'] = {'literature': '[1] 文献', 'method': '模型'}
+    task = make_task('C2', tmp_path, component_data=data)
+
+    with pytest.raises(WritingInputError):
+        WritingService(workspace_root=tmp_path).produce_components(task)
+
+
+def test_c2_blueprint_tolerates_non_dict_scope():
+    from app.c_blueprint import validate_c_blueprint
+
+    failures = validate_c_blueprint('C2', {'scope': ['a', 'b']}, PAPERS)
+
+    assert any('研究主题' in failure for failure in failures)
+
+
+def test_a_dialogue_overall_first_shape_is_input_error(tmp_path):
+    data = component_data('A_DIALOGUE')
+    data['overall_first'] = ['x']
+    task = make_task('A_DIALOGUE', tmp_path, component_data=data)
+
+    with pytest.raises(WritingInputError):
+        WritingService(workspace_root=tmp_path).produce_components(task)
+
+
+def test_b_demand_shape_is_input_error(tmp_path):
+    data = component_data('B')
+    data['demand'] = {'x': 'y'}
+    task = make_task('B', tmp_path, component_data=data)
+
+    with pytest.raises(WritingInputError):
+        WritingService(workspace_root=tmp_path).produce_components(task)
+
+
+def test_b_chain_link_without_text_is_input_error(tmp_path):
+    data = component_data('B')
+    data['chain']['研究需求'] = {'evidence': []}
+    task = make_task('B', tmp_path, component_data=data)
+
+    with pytest.raises(WritingInputError):
+        WritingService(workspace_root=tmp_path).produce_components(task)
+
+
+def test_evidence_as_dict_does_not_crash_render(tmp_path):
+    data = component_data('A')
+    data['gaps'][0]['evidence'] = {'x': 'y'}
+    task = make_task('A', tmp_path, component_data=data)
+
+    try:
+        WritingService(workspace_root=tmp_path).produce_components(task)
+    except WritingInputError:
+        pass
+
+
+def test_d_reading_card_ref_shape_is_input_error(tmp_path):
+    data = component_data('D')
+    data['reading_cards'][0]['ref'] = [1]
+    task = make_task('D', tmp_path, component_data=data)
+
+    with pytest.raises(WritingInputError):
+        WritingService(workspace_root=tmp_path).produce_components(task)

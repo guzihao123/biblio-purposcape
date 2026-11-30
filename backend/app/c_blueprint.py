@@ -40,6 +40,9 @@ def _paper_refs(papers):
 
 
 def _validate_rows(rows, label, paper_refs, failures, minimum=1):
+    if not isinstance(rows, list):
+        failures.append(f'C 蓝图：{label} 必须是数组')
+        return
     if len(rows) < minimum:
         failures.append(f'C 蓝图：{label} 至少 {minimum} 行，实得 {len(rows)}')
     for index, row in enumerate(rows, 1):
@@ -53,7 +56,9 @@ def _validate_rows(rows, label, paper_refs, failures, minimum=1):
 
 def _validate_c1(components, papers):
     failures = []
-    cards = components.get('paragraph_cards', []) or []
+    cards = components.get('paragraph_cards') or []
+    if not isinstance(cards, list):
+        cards = []
     if not 4 <= len(cards) <= 6:
         failures.append(f'C 蓝图：C1 段落卡应为 4–6 张，实得 {len(cards)}')
     functions = [str(card.get('function') or '').strip() for card in cards]
@@ -67,10 +72,13 @@ def _validate_c1(components, papers):
 
 def _validate_c2(components, papers):
     failures = []
-    scope = components.get('scope') or {}
+    scope = components.get('scope')
+    scope = scope if isinstance(scope, dict) else {}
     if not str(scope.get('topic') or '').strip():
         failures.append('C 蓝图：C2 缺少研究主题')
-    classification = [str(item).strip() for item in components.get('classification', []) or []]
+    classification = components.get('classification')
+    classification = classification if isinstance(classification, list) else []
+    classification = [str(item).strip() for item in classification]
     missing = [name for name in C2_DIMENSIONS if name not in classification]
     if missing:
         failures.append('C 蓝图：C2 七维分类缺失：' + '、'.join(missing))

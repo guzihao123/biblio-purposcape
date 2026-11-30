@@ -1,6 +1,8 @@
 import json
 import os
 import re
+import time
+import traceback
 from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -357,7 +359,22 @@ def _refs(refs):
 
 
 def _evidence_refs(items):
-    return _refs([ref for item in items for ref in item.get('refs', [])])
+    if isinstance(items, dict):
+        items = [items]
+    if not isinstance(items, list):
+        return ''
+    refs = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        values = item.get('refs')
+        if not isinstance(values, list):
+            continue
+        refs.extend(
+            value for value in values
+            if isinstance(value, int) or (isinstance(value, str) and value.isdigit())
+        )
+    return _refs(refs)
 
 
 def _render_a_direction(direction):
@@ -631,7 +648,11 @@ def _rebuild_a_body(task):
             return None
         _validate_citation_coverage(text, evidence)
         return BodyOutput(text=_label_abstract_citations(text, evidence), evidence=evidence)
-    except WritingInputError:
+    except WritingInputError as error:
+        task.events.append(WritingEvent(
+            kind='deterministic_rebuild_failed',
+            payload={'stage': 'a_body_rebuild', 'error': f'{type(error).__name__}: {str(error)[:300]}'},
+        ))
         return None
 
 
@@ -1059,7 +1080,11 @@ def _rebuild_a_dialogue_body(task):
             _validate_citation_coverage(text, evidence)
             return BodyOutput(text=text, evidence=evidence)
         return None
-    except WritingInputError:
+    except WritingInputError as error:
+        task.events.append(WritingEvent(
+            kind='deterministic_rebuild_failed',
+            payload={'stage': 'a_dialogue_rebuild', 'error': f'{type(error).__name__}: {str(error)[:300]}'},
+        ))
         return None
 
 def _render_a(data):
@@ -1675,7 +1700,11 @@ def _rebuild_c1_body(task):
         _validate_citation_coverage(text, evidence)
         _validate_material_citations(text, task.materials)
         return BodyOutput(text=text, evidence=evidence)
-    except WritingInputError:
+    except WritingInputError as error:
+        task.events.append(WritingEvent(
+            kind='deterministic_rebuild_failed',
+            payload={'stage': 'c1_body_rebuild', 'error': f'{type(error).__name__}: {str(error)[:300]}'},
+        ))
         return None
 
 
@@ -2094,7 +2123,11 @@ def _rebuild_d_body(task):
         _validate_citation_coverage(text, evidence)
         _validate_material_citations(text, task.materials)
         return BodyOutput(text=_label_abstract_citations(text, evidence), evidence=evidence)
-    except WritingInputError:
+    except WritingInputError as error:
+        task.events.append(WritingEvent(
+            kind='deterministic_rebuild_failed',
+            payload={'stage': 'd_body_rebuild', 'error': f'{type(error).__name__}: {str(error)[:300]}'},
+        ))
         return None
 
 
@@ -2174,7 +2207,12 @@ def _normalize_c2_aliases(data):
         return data
     for section, keys in _C2_SECTION_KEYS.items():
         rows = data.get(section)
+        if rows is None:
+            continue
+        if isinstance(rows, dict):
+            rows = [rows]
         if not isinstance(rows, list):
+            data[section] = []
             continue
         normalized = []
         for row in rows:
@@ -2902,7 +2940,11 @@ def _rebuild_c2_body(task):
         _validate_citation_coverage(text, evidence)
         _validate_material_citations(text, task.materials)
         return BodyOutput(text=text, evidence=evidence)
-    except WritingInputError:
+    except WritingInputError as error:
+        task.events.append(WritingEvent(
+            kind='deterministic_rebuild_failed',
+            payload={'stage': 'c2_body_rebuild', 'error': f'{type(error).__name__}: {str(error)[:300]}'},
+        ))
         return _rebuild_c2_emergency(task, locals().get('evidence') or [])
 
 
@@ -2942,9 +2984,20 @@ def _validate_component_shape(task, mode):
     task.component_data = _sanitize_component_rows(task.component_data, mode)
     data = task.component_data
     if mode == 'A_DIALOGUE':
-        if not 3 <= len(data.get('gaps', [])) <= 5:
+        if not data.get('landscape'):
+            raise WritingInputError('mode A_DIALOGUE requires landscape rows')
+        if not 3 <= len(data.get('gaps') or []) <= 5:
             raise WritingInputError('mode A_DIALOGUE requires 3–5 gap evidence rows')
-        groups = data.get('topic_groups', [])
+        first = data.get('overall_first')
+        if not isinstance(first, dict):
+            raise WritingInputError('mode A_DIALOGUE requires an overall_first object')
+        for field in ('topic', 'reason', 'risk'):
+            if not str(first.get(field) or '').strip():
+                raise WritingInputError(f'mode A_DIALOGUE overall_first requires {field}')
+        for index, row in enumerate(data.get('gaps') or [], 1):
+            if not str(row.get('gap') or '').strip() or not str(row.get('reason') or '').strip():
+                raise WritingInputError(f'mode A_DIALOGUE gap row {index} requires gap and reason text')
+        groups = data.get('topic_groups') or []
         if [group.get('category') for group in groups] != DIALOGUE_CATEGORIES:
             raise WritingInputError('mode A_DIALOGUE requires the seven ordered categories')
         for group in groups:
@@ -2963,9 +3016,9 @@ def _validate_component_shape(task, mode):
     elif mode == 'A':
         if not data.get('landscape'):
             raise WritingInputError('mode A requires landscape rows')
-        if not 3 <= len(data.get('directions', [])) <= 5:
+        if not 3 <= len(data.get('directions') or []) <= 5:
             raise WritingInputError('mode A requires 3–5 direction cards')
-        if not 3 <= len(data.get('gaps', [])) <= 5:
+        if not 3 <= len(data.get('gaps') or []) <= 5:
             raise WritingInputError('mode A requires 3–5 gap evidence rows')
     elif mode == 'B':
         required = {'研究需求', '已有进展', '现有不足', '关键科学问题', '项目切入点', '预期贡献'}
@@ -2976,11 +3029,24 @@ def _validate_component_shape(task, mode):
             raise WritingInputError('mode B chain links must be objects')
         if not isinstance(data.get('demand'), dict):
             raise WritingInputError('mode B requires a demand object')
+        if not str((data.get('demand') or {}).get('text') or '').strip():
+            raise WritingInputError('mode B demand requires text')
+        for name, link in (data.get('chain') or {}).items():
+            if not str((link or {}).get('text') or '').strip():
+                raise WritingInputError(f'mode B chain link {name} requires text')
         for key in ('assets', 'mappings', 'innovations'):
             if not data.get(key):
                 raise WritingInputError(f'mode B requires {key} rows')
+        for key, fields in (
+            ('assets', ('name', 'research_content')),
+            ('mappings', ('limitation', 'scientific_question', 'research_content')),
+        ):
+            for index, row in enumerate(data.get(key) or [], 1):
+                for field in fields:
+                    if not str(row.get(field) or '').strip():
+                        raise WritingInputError(f'mode B {key} row {index} requires {field}')
     elif mode == 'C1':
-        if not 4 <= len(data.get('paragraph_cards', [])) <= 6:
+        if not 4 <= len(data.get('paragraph_cards') or []) <= 6:
             raise WritingInputError('mode C1 requires 4–6 paragraph cards')
         if not data.get('gaps'):
             raise WritingInputError('mode C1 requires gap evidence rows')
@@ -3014,8 +3080,24 @@ def _validate_component_shape(task, mode):
         for key in ('progress', 'method_comparison', 'ranking'):
             if not data.get(key):
                 raise WritingInputError(f'mode D requires {key} rows')
-        if not 3 <= len(data.get('reading_cards', [])) <= 5:
+        if not 3 <= len(data.get('reading_cards') or []) <= 5:
             raise WritingInputError('mode D requires 3–5 reading cards')
+        for index, card in enumerate(data.get('reading_cards') or [], 1):
+            ref = card.get('ref')
+            if isinstance(ref, bool) or ref is None:
+                raise WritingInputError(f'mode D reading card {index} requires an integer ref')
+            try:
+                int(ref)
+            except (TypeError, ValueError):
+                raise WritingInputError(f'mode D reading card {index} requires an integer ref')
+        for index, row in enumerate(data.get('progress') or [], 1):
+            refs = row.get('refs')
+            if not isinstance(refs, list):
+                raise WritingInputError(f'mode D progress row {index} requires a refs list')
+            try:
+                [int(ref) for ref in refs]
+            except (TypeError, ValueError):
+                raise WritingInputError(f'mode D progress row {index} refs must be integers')
         questions = data.get('discussion_questions')
         if not isinstance(questions, list) or not questions:
             raise WritingInputError('mode D requires discussion questions')
@@ -3596,6 +3678,19 @@ def _model_papers(task):
     return task.papers
 
 
+def _bounded_failure_value(value, limit=80000):
+    try:
+        text = json.dumps(value, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        text = repr(value)
+    if len(text) <= limit:
+        try:
+            return json.loads(text)
+        except ValueError:
+            return text
+    return {'truncated': True, 'json_prefix': text[:limit]}
+
+
 class WritingService:
     def __init__(self, workspace_root, model=None, template_root=None, template_overrides=None, rule_package=None):
         self.workspace_root = Path(workspace_root)
@@ -3603,6 +3698,49 @@ class WritingService:
         self.template_root = Path(template_root) if template_root is not None else DEFAULT_TEMPLATE_ROOT
         self.template_overrides = template_overrides
         self.rule_package = rule_package
+
+    def _model_failure_context(self):
+        model = self.model
+        info = {
+            'model': getattr(model, 'model', None) if model is not None else None,
+            'thinking': getattr(model, 'thinking', None) if model is not None else None,
+        }
+        profile = getattr(model, 'profile', None) if model is not None else None
+        for name in (
+            'deterministic_c_body', 'prompt_style', 'supports_json_mode',
+            'reasoning_effort', 'max_output_tokens', 'supports_thinking',
+        ):
+            if profile is not None and hasattr(profile, name):
+                info[name] = getattr(profile, name)
+        return info
+
+    def _dump_failure_context(self, task, stage, error, extra=None):
+        """失败现场落盘：错误、回溯与模型输出快照，供离线复盘；不写入任何密钥。"""
+        try:
+            traceback_text = ''.join(
+                traceback.format_exception(type(error), error, error.__traceback__)
+            ) if error is not None else ''
+            payload = {
+                'time': time.strftime('%Y-%m-%dT%H:%M:%S'),
+                'mode': getattr(task, 'mode', ''),
+                'task_id': getattr(task, 'id', ''),
+                'stage': stage,
+                'error_type': type(error).__name__ if error is not None else '',
+                'error_message': str(error)[:2000] if error is not None else '',
+                'traceback': traceback_text[-12000:],
+                'model': self._model_failure_context(),
+            }
+            for key, value in (extra or {}).items():
+                payload[key] = _bounded_failure_value(value)
+            task_dir = self.workspace_root / task.id
+            task_dir.mkdir(parents=True, exist_ok=True)
+            safe_stage = re.sub(r'[^A-Za-z0-9_.-]+', '_', str(stage)) or 'stage'
+            (task_dir / f'failure_context_{safe_stage}.json').write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2, default=str),
+                encoding='utf-8',
+            )
+        except (OSError, TypeError, ValueError):
+            pass
 
     def _rule_brief(self, stage, mode):
         if self.rule_package is None:
@@ -3867,11 +4005,22 @@ class WritingService:
                         },
                     ))
                 return components
-            except (WritingInputError, ValueError, AttributeError, TypeError) as error:
+            except (WritingInputError, ValueError, AttributeError, TypeError, KeyError, IndexError) as error:
                 last_error = error
                 last_candidate = task.component_data
                 task.component_data = None
                 attempt_errors.append(f'{type(error).__name__}: {str(error)[:300]}')
+                self._dump_failure_context(
+                    task,
+                    f'components_attempt{attempt + 1}',
+                    error,
+                    extra={
+                        'attempt': attempt + 1,
+                        'attempt_errors': list(attempt_errors),
+                        'rework_feedback': feedback,
+                        'candidate': last_candidate,
+                    },
+                )
                 task.events.append(WritingEvent(
                     kind='component_rework',
                     payload={
@@ -3956,6 +4105,15 @@ class WritingService:
                     return components
             except WritingInputError:
                 pass
+        self._dump_failure_context(
+            task,
+            'components_final',
+            last_error,
+            extra={
+                'attempt_errors': attempt_errors,
+                'candidate': last_candidate,
+            },
+        )
         raise last_error
 
     def produce_outline_and_sample(self, task, components):
@@ -4091,6 +4249,12 @@ class WritingService:
             except ValueError as error:
                 last_error = WritingInputError(str(error))
                 attempt_errors.append(str(error)[:400])
+                self._dump_failure_context(
+                    task,
+                    f'body_writer_attempt{attempt + 1}',
+                    error,
+                    extra={'attempt_errors': list(attempt_errors), 'model_result': last_result},
+                )
                 if model_backed:
                     task.events.append(WritingEvent(
                         kind='body_rework',
@@ -4222,6 +4386,16 @@ class WritingService:
             except WritingInputError as error:
                 last_error = error
                 attempt_errors.append(str(error)[:400])
+                self._dump_failure_context(
+                    task,
+                    f'body_attempt{attempt + 1}',
+                    error,
+                    extra={
+                        'attempt': attempt + 1,
+                        'attempt_errors': list(attempt_errors),
+                        'model_result': last_result,
+                    },
+                )
                 if model_backed:
                     task.events.append(WritingEvent(
                         kind='body_rework',
@@ -4374,6 +4548,13 @@ class WritingService:
                 return BodyOutput(text=text, evidence=evidence)
             except WritingInputError:
                 pass
+        if model_backed and last_error is not None:
+            self._dump_failure_context(
+                task,
+                'body_fallback',
+                last_error,
+                extra={'attempt_errors': attempt_errors, 'model_result': last_result},
+            )
         if model_backed and task.mode.upper() == 'C2' and isinstance(task.component_data, dict):
             rebuilt = _rebuild_c2_body(task)
             if rebuilt is not None:
@@ -4425,7 +4606,19 @@ class WritingService:
                         'stage': 'body',
                     },
                 ))
+                self._dump_failure_context(
+                    task,
+                    'body_gate_released',
+                    last_error,
+                    extra={'attempt_errors': attempt_errors},
+                )
                 return released
+        self._dump_failure_context(
+            task,
+            'body_final',
+            last_error,
+            extra={'attempt_errors': attempt_errors, 'model_result': last_result},
+        )
         raise last_error
 
     def _compact_b_body(self, task, text, errors):
@@ -4451,6 +4644,7 @@ class WritingService:
         return None
 
     def _fallback_output(self, task, components, outline_sample, body, error):
+        self._dump_failure_context(task, 'produce_release', error)
         task_dir = self.workspace_root / task.id
         task_dir.mkdir(parents=True, exist_ok=True)
         mode = str(task.mode or '').upper()
@@ -4519,6 +4713,12 @@ class WritingService:
             try:
                 outline_sample = self.produce_outline_and_sample(task, components)
             except (AttributeError, TypeError, KeyError, WritingInputError) as error:
+                self._dump_failure_context(
+                    task,
+                    'outline_sample',
+                    error,
+                    extra={'component_data': components.data},
+                )
                 task.events.append(WritingEvent(
                     kind='outline_fallback',
                     payload={'stage': 'outline_sample', 'error': f'{type(error).__name__}: {str(error)[:200]}'},
