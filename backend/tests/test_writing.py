@@ -12,6 +12,7 @@ from app.writing import (
     _b_word_count,
     _c1_body_shape_errors,
     _normalize_b_headings,
+    _normalize_c2_aliases,
     _render_b,
     _repair_c1_body,
 )
@@ -552,6 +553,50 @@ def test_c2_without_user_results_contains_comparison_template_and_no_invented_fi
     assert '研究空白分析表' in output.markdown
     assert '本研究发现' not in output.markdown
     assert '比较表模板' in output.c2
+
+
+def test_c2_core_method_aliases_do_not_degrade_delivery(tmp_path):
+    data = component_data('C2')
+    for row in data['comparison']:
+        row['core_method'] = row.pop('method')
+        row['main_findings'] = row.pop('findings')
+    task = make_task('C2', tmp_path, component_data=data)
+    service = WritingService(workspace_root=tmp_path)
+
+    output = service.produce_components(task)
+    rendered = service.produce_outline_and_sample(task, output)
+
+    assert '校准模型' in output.markdown
+    assert '误差降低' in output.markdown
+    assert '核心方法' in rendered.sample
+    assert '校准模型' in rendered.sample
+    assert '降级交付' not in rendered.outline
+
+
+def test_c2_citation_labels_are_replaced_with_evidence_refs():
+    data = component_data('C2')
+    data['comparison'][0]['literature'] = '[9] Alkhateeb et al. 2021'
+    data['gaps'][0]['evidence_text'] = '[9][10]'
+
+    _normalize_c2_aliases(data)
+
+    assert data['comparison'][0]['literature'].startswith('[1] Alkhateeb')
+    assert data['gaps'][0]['evidence_text'] == '[1][2]'
+
+
+def test_c2_unbacked_inline_citations_are_removed_from_synthesis():
+    data = component_data('C2')
+    data['synthesis'] = [
+        {'direction': '方向一', 'progress': '已有进展 [1][9]', 'representative_methods': 'XGBoost [9]',
+         'scenarios': '场景', 'limit': '局限 [1]'},
+    ]
+
+    _normalize_c2_aliases(data)
+
+    row = data['synthesis'][0]
+    assert '[9]' not in row['progress']
+    assert '[9]' not in row['representative_methods']
+    assert '[1]' not in row['progress']
 
 
 def test_d_has_nine_part_inputs_method_table_and_three_complete_reading_pages(tmp_path):

@@ -1569,6 +1569,7 @@ def _rebuild_c1_body(task):
 
 
 def _render_c2(data, task=None):
+    data = _normalize_c2_aliases(data)
     comparison = data.get('comparison') or []
     gaps = data.get('gaps') or []
     overview = getattr(task, 'search_overview', {}) or {}
@@ -1660,7 +1661,11 @@ def _render_c2(data, task=None):
 
     lines.extend(['', '## 文献比较表', '', '| 文献 | 研究问题 | 数据 | 核心方法 | 主要发现 | 局限性 |', '|---|---|---|---|---|---|'])
     for row in comparison:
-        lines.append(f"| {row['literature']} | {row['research_question']} | {row['data']} | {row['method']} | {row['findings']} | {row['limitation']} |")
+        lines.append(
+            f"| {_c2_field(row, 'literature')} | {_c2_field(row, 'research_question')} | "
+            f"{_c2_field(row, 'data')} | {_c2_field(row, 'method')} | "
+            f"{_c2_field(row, 'findings')} | {_c2_field(row, 'limitation')} |"
+        )
     lines.extend(['', '## 研究空白分析表', '', '| 研究方向 | 已有进展 | 现有不足 | 文献证据 | 可深入研究的问题 |', '|---|---|---|---|---|'])
     for row in gaps:
         lines.append(f"| {row['direction']} | {row['progress']} | {row['limitation']} | {row['evidence_text']} | {row['future_question']} |")
@@ -1989,16 +1994,108 @@ def _b_sample(task, data):
     return '\n'.join(lines)
 
 
+_C2_FIELD_ALIASES = {
+    'method': ('core_method', 'research_method'),
+    'findings': ('main_findings', 'key_findings', 'results'),
+    'research_question': ('question', 'rq'),
+    'literature': ('citation', 'paper'),
+    'data': ('dataset',),
+    'direction': ('research_direction',),
+    'progress': ('current_progress',),
+    'limitation': ('limitations',),
+}
+
+
+def _c2_field(row, field):
+    value = row.get(field) if isinstance(row, dict) else None
+    if value not in (None, ''):
+        return value
+    for alias in _C2_FIELD_ALIASES.get(field, ()):
+        value = row.get(alias)
+        if value not in (None, ''):
+            return value
+    return ''
+
+
+def _c2_evidence_refs(row):
+    refs = set()
+    if not isinstance(row, dict):
+        return []
+    for item in row.get('evidence') or []:
+        if not isinstance(item, dict):
+            continue
+        for ref in item.get('refs') or []:
+            try:
+                refs.add(int(ref))
+            except (TypeError, ValueError):
+                continue
+    return sorted(refs)
+
+
+def _c2_citations(refs):
+    return ''.join(f'[{ref}]' for ref in refs)
+
+
+def _filter_c2_citations(value, allowed):
+    if not isinstance(value, str):
+        return value
+
+    def replace(match):
+        refs = [int(ref) for ref in re.findall(r'\d+', match.group(0))]
+        kept = [ref for ref in refs if ref in allowed]
+        return ''.join(f'[{ref}]' for ref in kept)
+
+    return re.sub(r'(?:\[\d+\])+', replace, value)
+
+
+def _normalize_c2_aliases(data):
+    if not isinstance(data, dict):
+        return data
+    for section in ('comparison', 'synthesis', 'route_comparison', 'gaps', 'future_directions'):
+        for row in data.get(section) or []:
+            if not isinstance(row, dict):
+                continue
+            for field, aliases in _C2_FIELD_ALIASES.items():
+                if str(row.get(field) or '').strip():
+                    continue
+                for alias in aliases:
+                    if str(row.get(alias) or '').strip():
+                        row[field] = row[alias]
+                        break
+            allowed = set(_c2_evidence_refs(row))
+            for field, value in list(row.items()):
+                if field in {'evidence', 'literature', 'evidence_text'}:
+                    continue
+                if isinstance(value, str):
+                    row[field] = _filter_c2_citations(value, allowed)
+    for row in data.get('comparison') or []:
+        refs = _c2_evidence_refs(row)
+        if not refs:
+            continue
+        label = re.sub(r'^\s*(?:\[\d+\]\s*)+', '', str(row.get('literature') or '')).strip()
+        row['literature'] = (_c2_citations(refs) + ' ' + label).strip()
+    for row in data.get('gaps') or []:
+        refs = _c2_evidence_refs(row)
+        if refs:
+            row['evidence_text'] = _c2_citations(refs)
+    return data
+
+
 def _c2_sample(data):
+    data = _normalize_c2_aliases(data)
     comparison = data['comparison'][0]
     gap = data['gaps'][0]
     return '\n'.join([
         '# 样章：文献比较与差异分析', '',
         '| 文献 | 研究问题 | 数据 | 核心方法 | 主要发现 | 局限性 |',
         '|---|---|---|---|---|---|',
-        f"| {comparison['literature']} | {comparison['research_question']} | {comparison['data']} | {comparison['method']} | {comparison['findings']} | {comparison['limitation']} |",
+        f"| {_c2_field(comparison, 'literature')} | {_c2_field(comparison, 'research_question')} | "
+        f"{_c2_field(comparison, 'data')} | {_c2_field(comparison, 'method')} | "
+        f"{_c2_field(comparison, 'findings')} | {_c2_field(comparison, 'limitation')} |",
         '',
-        f"差异分析：{gap['direction']}已有进展体现为{gap['progress']}，但{gap['limitation']} {gap['evidence_text']}；可深入研究的问题是{gap['future_question']}",
+        f"差异分析：{_c2_field(gap, 'direction')}已有进展体现为{_c2_field(gap, 'progress')}，"
+        f"但{_c2_field(gap, 'limitation')} {gap.get('evidence_text', '')}；"
+        f"可深入研究的问题是{gap.get('future_question', '')}",
     ])
 
 
@@ -2299,6 +2396,8 @@ def _render_c2_body(data, task, keyword=None, rep=None, synthesis=None, route=No
     文献事实；cap 参数控制各类行数与单元格截断长度，用于把字数压回 1200 以内，
     绝不通过删章节/表头来规避结构要求。
     """
+    data = _normalize_c2_aliases(data)
+
     def cap(items, limit):
         return items if limit is None else items[:max(1, limit)]
 
