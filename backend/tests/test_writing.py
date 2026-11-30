@@ -856,6 +856,13 @@ def test_c2_verbose_components_stay_inside_word_range(tmp_path):
     assert rebuilt is not None
     assert _c2_word_count(rebuilt.text) <= 1200
     assert _c2_body_shape_errors(rebuilt.text, check_count=True) == []
+    linked = rebuilt.text + (
+        '\n## 衔接与重复检查\n\n'
+        '- 一致性：C1/C2 Research Gap 表通过。\n'
+        '- 重复检查与处理：原始归一化重复 0 段，处理后剩余 0 段。\n'
+        '- 交叉指向：C1 的本文定位指向本综述的技术比较与空白表。\n'
+    )
+    assert _c2_word_count(linked) <= 1200
 
 
 def test_c2_gap_rows_label_abstract_citations_and_stay_in_range(tmp_path):

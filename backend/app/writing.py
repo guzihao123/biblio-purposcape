@@ -2755,7 +2755,8 @@ _C2_TRIM_PROFILES = (
 def _render_c2_body_in_range(data, task, evidence):
     """按档位收紧行数/截断长度重渲染，直到标注后的字数回到 1200 以内；结构行永不删。"""
     text = ''
-    target = C2_WORD_RANGE[1] - 40
+    # 交付时还会追加“衔接与重复检查”段，预留约 100 字，避免最终正文顶破 1200。
+    target = C2_WORD_RANGE[1] - 140
     for profile in _C2_TRIM_PROFILES:
         text = _label_abstract_citations(_render_c2_body(data, task, **profile), evidence)
         if _c2_word_count(text) <= target:
@@ -2773,6 +2774,8 @@ def _rebuild_c2_body(task):
         task.component_data, _ = _backfill_c2_row_evidence(task.component_data, task.papers)
         evidence = EvidenceAuditor(task.papers).audit_data(task.component_data)
         text = _render_c2_body_in_range(task.component_data, task, evidence)
+        evidence = _ensure_pool_ledger(evidence, task.papers, text)
+        text = _label_abstract_citations(text, evidence)
         text, removed = _strip_unsupported_citations(
             text, {item['ref'] for item in evidence}
         )

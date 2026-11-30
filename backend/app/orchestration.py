@@ -1,3 +1,4 @@
+import copy
 import json
 import os
 import re
@@ -279,6 +280,35 @@ def _replace_long_paragraph(text, normalized, replacement, citation_map=None):
         if _normalized_paragraph(analysis_paragraph) == normalized:
             parts[index] = replacement
     return ''.join(parts)
+
+
+def _c2_gaps_from_c1(c1_text, c1_data):
+    """Build C2 gap rows from C1's canonical table so linkage needs no late citation rewrite."""
+    rows = _research_gap_rows(c1_text, 'C1')
+    by_ref = {}
+    for gap in (c1_data or {}).get('gaps') or []:
+        if not isinstance(gap, dict):
+            continue
+        for item in gap.get('evidence') or []:
+            if not isinstance(item, dict):
+                continue
+            for ref in item.get('refs') or []:
+                try:
+                    by_ref.setdefault(int(ref), copy.deepcopy(item))
+                except (TypeError, ValueError):
+                    continue
+    result = []
+    for row in rows:
+        refs = sorted(set(row['refs']))
+        result.append({
+            'direction': row['direction'],
+            'progress': row['progress'],
+            'limitation': row['limitation'],
+            'evidence_text': ''.join(f'[{ref}]' for ref in refs),
+            'future_question': '如何进一步验证该方向并明确证据边界（据摘要）',
+            'evidence': [by_ref[ref] for ref in refs if ref in by_ref],
+        })
+    return result
 
 
 def _resolve_c_pair_linkage(c1_text, c2_text, c1_citation_map=None, c2_citation_map=None):
@@ -1120,6 +1150,18 @@ class Orchestrator:
             writing_task = self._writing_task(task, answers, mode, papers, analysis, task_id=f'{task.id}-{mode}')
             writing_tasks[mode] = writing_task
             writing = self.writing_factory(self.artifact_root, self.model, version)
+            profile = getattr(getattr(writing, 'model', None), 'profile', None)
+            if (
+                mode == 'C2'
+                and 'C1' in written
+                and getattr(profile, 'deterministic_c_body', False)
+            ):
+                c1_text = written['C1'].body_path.read_text(encoding='utf-8')
+                c1_data = getattr(written['C1'].components, 'data', {}) or {}
+                c2_gaps = _c2_gaps_from_c1(c1_text, c1_data)
+                if c2_gaps:
+                    writing.produce_components(writing_task)
+                    writing_task.component_data['gaps'] = c2_gaps
             output = writing.produce(writing_task)
             written[mode] = output
             subtask_dir = self.artifact_root / writing_task.id

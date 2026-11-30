@@ -13,7 +13,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.delivery import DeliveryService, DeliveryTask
 from app.models import Base, InviteSession, SkillVersion, Task
-from app.orchestration import Orchestrator
+from app.orchestration import Orchestrator, _c2_gaps_from_c1
 from app.writing import WritingService, WritingTask
 
 
@@ -655,3 +655,37 @@ def test_c_pair_normalized_duplicate_is_redirected_then_reverified(tmp_path, mon
     assert '[FAIL]' not in c2_report
     Document(next(root.glob('*.docx')))
     Presentation(next(root.glob('*.pptx')))
+
+
+def test_c2_gaps_from_c1_reuse_canonical_refs_and_evidence():
+    c1_text = '\n'.join([
+        '## Research Gap 分析表',
+        '',
+        '| 研究方向 | 已有进展 | 现有不足 | 文献证据 | 与本文研究问题的联系 |',
+        '|---|---|---|---|---|',
+        '| 方向A | 进展A | 不足A | [1] | 回应A |',
+        '',
+        '## 完整引言',
+        '',
+        '正文。',
+        '',
+    ])
+    c1_data = {
+        'gaps': [{
+            'gap': '方向A',
+            'evidence': [{
+                'claim': 'claim A',
+                'refs': [1],
+                'quotes': {'1': 'One abstract sentence.'},
+            }],
+        }],
+    }
+
+    rows = _c2_gaps_from_c1(c1_text, c1_data)
+
+    assert len(rows) == 1
+    assert rows[0]['direction'] == '方向A'
+    assert rows[0]['limitation'] == '不足A'
+    assert rows[0]['evidence_text'] == '[1]'
+    assert rows[0]['evidence'][0]['refs'] == [1]
+    assert '据摘要' in rows[0]['future_question']
