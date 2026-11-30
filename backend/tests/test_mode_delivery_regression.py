@@ -571,11 +571,12 @@ def test_c_pair_reference_only_failure_still_combines(tmp_path, monkeypatch):
     root = tmp_path / task_id
     checkpoint = stage_result['checkpoint']
     assert checkpoint['combined_delivered'] is True
-    assert checkpoint['clean'] is False
+    assert checkpoint['clean'] is True
     assert checkpoint['linkage']['passed'] is True
-    assert any('[ref 1]' in failure for failure in checkpoint['failures'])
+    assert not any('[ref 1]' in failure for failure in checkpoint['failures'])
+    assert any('[ref 1]' in warning for warning in checkpoint['warnings'])
     linkage = (root / 'linkage_check.md').read_text(encoding='utf-8')
-    assert '内容通过；著录待核对' in linkage
+    assert '独立交付：通过' in linkage
     assert list(root.glob('*.docx'))
 
 

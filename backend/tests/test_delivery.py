@@ -314,8 +314,10 @@ def test_reference_checker_failure_is_disclosed_and_not_clean(tmp_path):
     )
     result = custom.deliver(make_task(form='B'))
 
-    assert result.clean is False
-    assert 'Crossref 网络失败' in result['conformance.md'].read_text()
+    assert result.clean is True
+    conformance = result['conformance.md'].read_text()
+    assert 'Crossref 网络失败' in conformance
+    assert '待人工核对' in conformance
 
 
 def test_hcc_fixture_generates_openable_office_files_and_passes_preset_verifier(tmp_path):

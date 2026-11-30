@@ -12,6 +12,7 @@ from app.writing import (
     WritingInputError,
     WritingService,
     WritingTask,
+    _a_word_count,
     _b_body_shape_errors,
     _b_word_count,
     _c1_body_shape_errors,
@@ -1626,3 +1627,19 @@ def test_c2_evidence_quotes_parallel_list_is_coerced(tmp_path):
     output = WritingService(workspace_root=tmp_path).produce_components(task)
 
     assert '## 文献比较表' in output.markdown
+
+
+def test_a_verbose_model_body_falls_back_into_word_range(tmp_path):
+    filler = '该方向与领域格局相关，需在证据边界内继续验证（分析）。' * 120
+
+    class LongBodyModel:
+        def complete_json(self, system_prompt, payload):
+            if payload.get('stage') == 'components':
+                return {'components': component_data('A')}
+            return {'body': '领域格局与方向卡正文。\n' + filler + ' [1]', 'evidence': [EVIDENCE]}
+
+    task = make_task('A', tmp_path, component_data=None)
+    output = WritingService(workspace_root=tmp_path, model=LongBodyModel()).produce(task)
+
+    assert 1500 <= _a_word_count(output.body) <= 2500
+    assert '降级交付' not in output.body

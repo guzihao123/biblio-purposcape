@@ -305,6 +305,28 @@ class WritingOutput:
     evidence: list
 
 
+def _complete_json_resilient(model, system_prompt, payload):
+    """Retry a failed thinking-mode JSON call once without thinking.
+
+    DeepSeek occasionally returns malformed JSON in thinking mode; the same call
+    with response_format=json_object is far more reliable, so use it as a fallback.
+    """
+    try:
+        return model.complete_json(system_prompt, payload)
+    except ValueError:
+        client = getattr(model, '_client', None)
+        if client is None or not getattr(model, 'thinking', False):
+            raise
+        import app.qwen as qwen_module
+        fallback = qwen_module.ChatModel(
+            client=client,
+            model=getattr(model, 'model', None),
+            thinking=False,
+            request_timeout=300,
+        )
+        return fallback.complete_json(system_prompt, payload)
+
+
 def _evidence_quotes(item):
     quotes = item.get('quotes')
     refs = item.get('refs') or []
@@ -559,7 +581,7 @@ def _evidence_retry_exhausted(message):
     ))
 
 
-def _rebuild_a_body(task):
+def _render_a_body(task, clip=None):
     try:
         data = task.component_data if isinstance(task.component_data, dict) else {}
         data, _ = _backfill_a_gap_evidence(data, task.papers)
@@ -568,6 +590,12 @@ def _rebuild_a_body(task):
         landscape = data.get('landscape') or []
         if not directions or not gaps:
             return None
+
+        def field(value, default='未提供'):
+            s = str(value if value is not None else default).strip()
+            if clip and len(s) > clip:
+                return s[:clip].rstrip('，；,; ') + '。'
+            return s
         evidence = EvidenceAuditor(task.papers).audit_data(data)
         overview = getattr(task, 'search_overview', {}) or {}
         lines = [
@@ -585,15 +613,15 @@ def _rebuild_a_body(task):
             refs = row.get('paper_refs') or []
             ref_text = '篇号 ' + '、'.join(str(ref) for ref in refs) if refs else '篇号未记录'
             lines.append(
-                f"- {row.get('direction', '未命名方向')}分堆：池内占比 {row.get('share', '未统计')}"
-                f"（{ref_text}），团队与期刊口径 {row.get('venues', '未统计')}。"
+                f"- {field(row.get('direction'), '未命名方向')}分堆：池内占比 {field(row.get('share'), '未统计')}"
+                f"（{ref_text}），团队与期刊口径 {field(row.get('venues'), '未统计')}。"
             )
         lines.extend(['', '## 研究空白', ''])
         for index, row in enumerate(gaps, 1):
             refs = _evidence_refs(row.get('evidence') or [])
             lines.append(
-                f"空白{index}：{row.get('gap', '')} {refs}"
-                f"（机制/数据/方法/需求理由：{row.get('reason', '未提供')}）。"
+                f"空白{index}：{field(row.get('gap'), '')} {refs}"
+                f"（机制/数据/方法/需求理由：{field(row.get('reason'))}）。"
             )
         lines.extend(['', '## 方向卡与排序', ''])
         for direction in directions:
@@ -617,10 +645,10 @@ def _rebuild_a_body(task):
                 '',
                 f"### {direction.get('title', '未命名方向')}评估说明",
                 (
-                    f"该方向的核心研究问题是{direction.get('core_question', '未提供')}；"
-                    f"数据可得性为{direction.get('data_availability', '未提供')}。"
-                    f"研究价值为{direction.get('research_value', '未提供')}，可行性为{direction.get('feasibility', '未提供')}，"
-                    f"创新潜力为{direction.get('innovation_potential', '未提供')}，实施难度为{direction.get('implementation_difficulty', '未提供')}；"
+                    f"该方向的核心研究问题是{field(direction.get('core_question'))}；"
+                    f"数据可得性为{field(direction.get('data_availability'))}。"
+                    f"研究价值为{field(direction.get('research_value'))}，可行性为{field(direction.get('feasibility'))}，"
+                    f"创新潜力为{field(direction.get('innovation_potential'))}，实施难度为{field(direction.get('implementation_difficulty'))}；"
                     f"文献依据 {refs or '未记录'}（分析）。"
                 ),
             ])
@@ -632,8 +660,8 @@ def _rebuild_a_body(task):
                 '',
                 (
                     f"综合排序以第 {first.get('rank', 1)} 推荐方向为首选（推荐理由："
-                    f"{first.get('first_reason') or '证据衔接度与可实施性相对更高'}），"
-                    f"主要风险为{first.get('risk', '未提供')}；其余方向作为对照与储备保留（分析）。"
+                    f"{field(first.get('first_reason'), '证据衔接度与可实施性相对更高')}），"
+                    f"主要风险为{field(first.get('risk'))}；其余方向作为对照与储备保留（分析）。"
                 ),
             ])
         if _a_word_count('\n'.join(lines)) < 1500:
@@ -672,6 +700,14 @@ def _rebuild_a_body(task):
             payload={'stage': 'a_body_rebuild', 'error': f'{type(error).__name__}: {str(error)[:300]}'},
         ))
         return None
+
+
+def _rebuild_a_body(task):
+    for clip in (None, 300, 200, 140, 100, 70, 50, 40, 30, 20, 12):
+        rebuilt = _render_a_body(task, clip)
+        if rebuilt is not None:
+            return rebuilt
+    return None
 
 
 def _ensure_pool_ledger(evidence, papers, text):
@@ -3832,7 +3868,7 @@ class WritingService:
                 '这次必须严格按 components_schema 返回，每个 [n] 都要有 evidence 条目，'
                 'quote 从对应摘要中逐字复制一个连续片段（含原标点），拿不准就省略该论断。'
             )
-        response = self.model.complete_json(
+        response = _complete_json_resilient(self.model, 
             '你是科研写作构件生成器。只使用输入摘要，所有文献事实必须附 refs 和逐字摘要 quotes；'
             'quote 必须是该篇摘要中逐字复制的一个连续片段（含原标点与空格），不得改写、翻译、拼接或概括，'
             '摘要中没有可直接复制的原句时不要输出该条证据或该论断；'
@@ -4182,7 +4218,7 @@ class WritingService:
                 return rebuilt
         if model_backed:
             def body_writer(context):
-                response = self.model.complete_json(
+                response = _complete_json_resilient(self.model, 
                     '你是科研正文写作器。先读已完成的构件、提纲和样章，再写连贯正文。'
                     '只返回一个 JSON 对象，包含 body 与 evidence 字段。'
                     '每个文献事实必须在 evidence 中给出 refs 与逐字摘要 quotes；'
@@ -4647,7 +4683,7 @@ class WritingService:
         raise last_error
 
     def _compact_b_body(self, task, text, errors):
-        response = self.model.complete_json(
+        response = _complete_json_resilient(self.model, 
             '你是科研标书正文压缩编辑器。只返回一个 JSON 对象，格式为 {"body":"完整正文"}。'
             '必须保留全部 Markdown 标题、对解表、六段论证链六个节点、研究内容条目和所有 [n] 引用编号；'
             '不得新增文献编号、事实或用户结果，只压缩重复解释和冗余铺陈；'

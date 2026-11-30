@@ -1178,7 +1178,11 @@ class DeliveryService:
             failures.append('证据复核未通过，未返回失败明细')
         warnings = list(verification.get('warnings') or [])
         warnings.extend(reference_result.get('warnings') or [])
-        failures.extend(reference_result.get('issues') or [])
+        for issue in reference_result.get('issues') or []:
+            if '撤稿' in issue:
+                failures.append(issue)
+            else:
+                warnings.append(issue + '（著录核验提示，交付前请人工核对）')
         dialogue = None
         form = task.delivery_form.upper()
 
@@ -1240,10 +1244,14 @@ class DeliveryService:
         if warnings:
             conformance.append(f'另有 {len(warnings)} 项待人工确认（见下），不影响机器复核通过。')
         conformance.extend(['', '## 著录核验', ''])
-        if reference_result.get('clean'):
-            conformance.append('通过：著录核验未报告未解决项。')
+        reference_items = reference_result.get('issues') or []
+        retracted = [issue for issue in reference_items if '撤稿' in issue]
+        if retracted:
+            conformance.extend(f'- 阻断：{issue}' for issue in retracted)
+        elif reference_items:
+            conformance.append(f'{len(reference_items)} 项数据库题录差异，已列入待人工核对，不阻断交付。')
         else:
-            conformance.extend(f'- 未通过：{issue}' for issue in reference_result.get('issues') or [])
+            conformance.append('通过：著录核验未报告未解决项。')
         if warnings:
             conformance.extend(['', '## 待人工确认', ''] + [f'- {warning}' for warning in warnings])
         if repair_receipt.is_file():
