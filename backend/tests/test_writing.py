@@ -1370,3 +1370,42 @@ def test_c2_gaps_from_c1_backfills_evidence_before_validation():
     assert filled == 1
     assert data['gaps'][0]['evidence']
     assert data['gaps'][0]['evidence'][0]['refs'] == [1]
+
+
+def test_c2_review_section_gets_evidence_refs_when_missing():
+    from app.writing import _ensure_c2_review_citations
+
+    text = '\n'.join([
+        '# 题目',
+        '',
+        '## 完整综述文本',
+        '',
+        '现有研究不足集中于若干方向。',
+        '',
+        '## 衔接与重复检查',
+        '',
+        '- 一致性：通过。',
+        '',
+    ])
+    evidence = [
+        {'ref': 1, 'quote': 'Q1', 'level': 'B'},
+        {'ref': 2, 'quote': 'Q2', 'level': 'A'},
+    ]
+
+    fixed = _ensure_c2_review_citations(text, evidence)
+
+    assert '[1]' in fixed.split('## 完整综述文本')[1].split('## 衔接')[0]
+    assert '[2]' in fixed.split('## 完整综述文本')[1].split('## 衔接')[0]
+
+
+def test_c2_emergency_body_is_valid_when_normal_rebuild_fails(tmp_path):
+    from app.writing import EvidenceAuditor, _rebuild_c2_emergency
+
+    task = make_task('C2', tmp_path, component_data=component_data('C2'))
+    evidence = EvidenceAuditor(PAPERS).audit_data(task.component_data)
+
+    rebuilt = _rebuild_c2_emergency(task, evidence)
+
+    assert rebuilt is not None
+    assert _c2_body_shape_errors(rebuilt.text, check_count=True) == []
+    assert 800 <= _c2_word_count(rebuilt.text) <= 1200

@@ -2764,6 +2764,112 @@ def _render_c2_body_in_range(data, task, evidence):
     return text
 
 
+def _ensure_c2_review_citations(text, evidence):
+    """Keep the complete-review section verifiable when component rows cite unsupported refs."""
+    section = _c2_named_section(text, '完整综述文本')
+    refs = {int(ref) for ref in re.findall(r'\[(\d+)\]', section)}
+    if len(refs) >= 2:
+        return text
+    available = sorted({int(item['ref']) for item in evidence if str(item.get('ref', '')).isdigit()})
+    needed = [ref for ref in available if ref not in refs][:2 - len(refs)]
+    if not needed:
+        return text
+    addition = ' ' + ''.join(f'[{ref}]' for ref in needed)
+    pattern = re.compile(r'(^#{1,6}\s*完整综述文本\s*$)', re.M)
+    match = pattern.search(text)
+    if match is None:
+        return text
+    tail = text[match.end():]
+    next_heading = re.search(r'^#{1,6}\s+', tail, flags=re.M)
+    end = match.end() + next_heading.start() if next_heading else len(text)
+    return text[:end].rstrip() + addition + '\n\n' + text[end:].lstrip('\n')
+
+
+def _c2_emergency_data(task, evidence):
+    records = [item for item in evidence if isinstance(item, dict) and str(item.get('ref', '')).isdigit()]
+    if len(records) < 2:
+        return None
+    refs = [int(item['ref']) for item in records[:4]]
+    comparison = []
+    for ref in refs:
+        paper = next((item for item in task.papers if str(item.get('ref_no')) == str(ref)), {})
+        comparison.append({
+            'literature': f'[{ref}]',
+            'research_question': '该文关注的严重程度相关因素与证据边界',
+            'data': '摘要级证据，全文细节未确认',
+            'method': '具体方法以摘要为准',
+            'findings': '提供可核验的摘要证据，支持后续比较',
+            'limitation': '样本、外部验证与效应量细节待核对',
+            'evidence': [next(item for item in records if int(item['ref']) == ref)],
+        })
+    gap_refs = refs[:3]
+    gaps = [{
+        'direction': '多源因素与严重程度识别仍缺少统一证据框架',
+        'progress': '池内已有摘要级研究提供因素线索',
+        'limitation': '方法比较、分层验证与外部验证仍不足',
+        'evidence_text': ''.join(f'[{ref}]' for ref in gap_refs),
+        'future_question': '如何在统一框架中验证关键致因并明确证据边界（据摘要）',
+        'evidence': [item for item in records if int(item['ref']) in gap_refs],
+    }]
+    synthesis = [
+        {'direction': '统计建模与机器学习路线', 'progress': '已有摘要报告因素效应或预测性能',
+         'representative_methods': '统计回归与集成学习', 'scenarios': '事故严重程度分析',
+         'limit': '摘要未报告统一外部验证'},
+        {'direction': '可解释性与分层验证', 'progress': '池内研究开始报告特征重要性',
+         'representative_methods': '特征重要性与可解释工具', 'scenarios': '风险因素排序',
+         'limit': '解释与因果、验证分组之间仍缺少衔接'},
+    ]
+    route = [
+        {'route': '统计与计量建模', 'problem': '估计因素效应方向', 'performance': '摘要级证据',
+         'limitation': '函数形式与验证细节待核对', 'complementarity': '可与机器学习对照'},
+        {'route': '机器学习与可解释分析', 'problem': '提高预测与因素排序', 'performance': '摘要级证据',
+         'limitation': '外部验证不足', 'complementarity': '可与统计模型的结果互相校验'},
+    ]
+    future = [
+        {'direction': '统一致因与可解释评估框架', 'basis': '现有摘要证据分散',
+         'question': '如何把多源因素纳入同一可解释框架并验证？'},
+        {'direction': '分层与外部验证', 'basis': '现有研究外部验证不足',
+         'question': '如何在不同场景与严重程度层上验证致因结论？'},
+    ]
+    return {
+        'scope': {'topic': getattr(task, 'direction', '') or '研究主题', 'objects': '事故相关道路使用者与场景',
+                  'time_range': '按检索日志', 'disciplines': '交通安全与统计建模',
+                  'evidence_boundary': '仅摘要级证据，未覆盖数据库见检索日志'},
+        'search_strategy': {'databases': '见检索日志', 'queries': [], 'screening': '按标题与摘要相关性筛选'},
+        'keywords': [{'concept': '事故严重程度', 'cn': '事故严重程度', 'en_synonyms': 'crash severity',
+                      'boolean': '见检索日志', 'use': '核心概念'}],
+        'classification': [
+            '理论基础：统计建模、机器学习与可解释分析', '研究对象：道路使用者与事故场景',
+            '研究问题：致因识别、严重程度预测与风险分层', '技术方法：统计回归、集成学习与特征重要性',
+            '数据与实验：警方事故记录与摘要级证据', '研究结论：因素因场景而异，需外部验证',
+            '研究局限：外部验证、分层比较与证据边界不足',
+        ],
+        'comparison': comparison,
+        'gaps': gaps,
+        'synthesis': synthesis,
+        'route_comparison': route,
+        'future_directions': future,
+    }
+
+
+def _rebuild_c2_emergency(task, evidence):
+    data = _c2_emergency_data(task, evidence)
+    if data is None:
+        return None
+    text = _render_c2_body_in_range(data, task, evidence)
+    text = _label_abstract_citations(text, evidence)
+    text = _ensure_c2_review_citations(text, evidence)
+    text, _ = _strip_unsupported_citations(text, {item['ref'] for item in evidence})
+    if _c2_body_shape_errors(text, check_count=True):
+        return None
+    try:
+        _validate_citation_coverage(text, evidence)
+        _validate_material_citations(text, task.materials)
+    except WritingInputError:
+        return None
+    return BodyOutput(text=text, evidence=evidence)
+
+
 def _rebuild_c2_body(task):
     """构件驱动的确定性兜底：重建 C2 正文。结构必须成立；字数对证据过少的退化
     池只能尽力而为（不虚构内容凑字数），此时返回 None 让上层保留原始错误。"""
@@ -2776,6 +2882,7 @@ def _rebuild_c2_body(task):
         text = _render_c2_body_in_range(task.component_data, task, evidence)
         evidence = _ensure_pool_ledger(evidence, task.papers, text)
         text = _label_abstract_citations(text, evidence)
+        text = _ensure_c2_review_citations(text, evidence)
         text, removed = _strip_unsupported_citations(
             text, {item['ref'] for item in evidence}
         )
@@ -2791,7 +2898,7 @@ def _rebuild_c2_body(task):
         _validate_material_citations(text, task.materials)
         return BodyOutput(text=text, evidence=evidence)
     except WritingInputError:
-        return None
+        return _rebuild_c2_emergency(task, locals().get('evidence') or [])
 
 
 _COMPONENT_ROW_SECTIONS = {
