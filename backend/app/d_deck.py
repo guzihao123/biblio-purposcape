@@ -69,11 +69,17 @@ def _fit_text(text, width, height, size, line=1.12):
     text = re.sub(r'[ \t]+', ' ', str(text or '')).strip()
     if not text:
         return ''
+    suffix = ''
+    for label in ('（部分据摘要）', '（据摘要）'):
+        if text.endswith(label):
+            suffix = label
+            text = text[:-len(label)].rstrip()
+            break
     chars_per_line = max(4, int((width * 0.66) / max(1.0, size)))
     lines = max(1, int((height * 0.55) / max(1.0, size * line)))
-    capacity = max(4.0, chars_per_line * lines)
+    capacity = max(4.0, chars_per_line * lines) - len(suffix)
     if _weighted_length(text) <= capacity:
-        return text
+        return text + suffix
     budget = max(1.0, capacity - 1.0)
     kept = []
     used = 0.0
@@ -86,6 +92,10 @@ def _fit_text(text, width, height, size, line=1.12):
     clipped = ''.join(kept).rstrip()
     if ' ' in clipped[-24:]:
         clipped = clipped.rsplit(' ', 1)[0]
+    clipped = re.sub(r'（(?:据|据摘|据摘要|部分|部分据|部分据摘|部分据摘要)?$', '', clipped).rstrip('，；、 ')
+    if suffix:
+        # 截断后为保留标注，去掉可能残留的半截引用簇再补全标注。
+        return clipped.rstrip('，；、 ') + '…' + suffix
     return clipped + '…'
 
 
@@ -622,15 +632,54 @@ class DDeck:
                                       'degraded': False, 'reason': ''})
             else:
                 x0, y0, w0, h0 = img_box
-                self.shape(slide, x0, y0, w0, h0, TINT2, LINE)
-                self.text(slide, f'[{ref}] 原文图未获取', x0 + 20, y0 + h0 / 2 - 60, w0 - 40, 40,
-                          FS_BODY, MUTED, True, PP_ALIGN.CENTER)
                 attempt = self.ref_attempt(ref)
-                reason = '; '.join((attempt.get('failures') or [])[:2]) or '未取得 OA 原图'
-                self.text(slide, f'OA：{self.oa_url(ref) or "未提供"}\n未取得可复用的开放版原图，保留摘要级精读。',
-                          x0 + 20, y0 + h0 / 2 - 12, w0 - 40, 120, FS_META, WARM)
-                self.manifest.append({'page': len(self.records), 'kind': 'image', 'name': f'ref{ref} 原文图',
+                reason = '; '.join((attempt.get('failures') or [])[:1]) or '未取得 OA 原图'
+                self.shape(slide, x0, y0, w0, h0, WHITE, LINE)
+                self.text(slide, f'[{ref}] 概念示意（非原文图，依据摘要字段）',
+                          x0 + 14, y0 + 8, w0 - 28, 26, FS_META, WARM, True)
+                nodes = [
+                    ('研究问题', card.get('research_question')),
+                    ('方法', card.get('method')),
+                    ('主要发现', card.get('findings')),
+                    ('局限', card.get('limitations')),
+                ]
+                inner_x, inner_y = x0 + 14, y0 + 40
+                inner_w, inner_h = w0 - 28, h0 - 40 - 30
+                vertical = h0 > w0 * 0.7
+                gap = 10 if vertical else 18
+                node_text = [f'{label}：{_clip(str(value or "见精读表"), 26 if vertical else 34)}'
+                             for label, value in nodes]
+                for index, label_text in enumerate(node_text):
+                    if vertical:
+                        node_h = (inner_h - gap * 3) / 4
+                        ny = inner_y + index * (node_h + gap)
+                        self.shape(slide, inner_x, ny, inner_w, node_h,
+                                   TINT2 if index % 2 == 0 else WHITE, LINE)
+                        self.text(slide, label_text, inner_x + 8, ny + 4, inner_w - 16, node_h - 8, FS_META, BODY)
+                        if index < 3:
+                            arrow = slide.shapes.add_shape(
+                                MSO_SHAPE.DOWN_ARROW, X(inner_x + inner_w / 2 - 7),
+                                X(ny + node_h + 1), X(14), X(gap - 2),
+                            )
+                            arrow.fill.solid(); arrow.fill.fore_color.rgb = C(PRIM); arrow.line.fill.background()
+                    else:
+                        node_w = (inner_w - gap * 3) / 4
+                        nx = inner_x + index * (node_w + gap)
+                        self.shape(slide, nx, inner_y, node_w, inner_h,
+                                   TINT2 if index % 2 == 0 else WHITE, LINE)
+                        self.text(slide, label_text, nx + 8, inner_y + 6, node_w - 16, inner_h - 12, FS_META, BODY)
+                        if index < 3:
+                            arrow = slide.shapes.add_shape(
+                                MSO_SHAPE.RIGHT_ARROW, X(nx + node_w + 2),
+                                X(inner_y + inner_h / 2 - 7), X(gap - 4), X(14),
+                            )
+                            arrow.fill.solid(); arrow.fill.fore_color.rgb = C(PRIM); arrow.line.fill.background()
+                self.text(slide,
+                          f'非原文图；原始图未取得（{_clip(reason, 40)}），原文入口：{_clip(self.oa_url(ref) or "未提供", 48)}',
+                          x0 + 14, y0 + h0 - 26, w0 - 28, 20, FS_META, MUTED)
+                self.manifest.append({'page': len(self.records), 'kind': 'schematic', 'name': f'ref{ref} 概念示意',
                                       'ref_no': ref, 'degraded': True, 'allow_degraded': True,
+                                      'non_original': True,
                                       'reason': _clip(reason, 160),
                                       'attempt_log': '; '.join((attempt.get('failures') or [])[:3]) or '已定位 OA 但未取得可用原图'})
 

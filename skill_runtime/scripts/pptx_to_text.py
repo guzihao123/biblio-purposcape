@@ -51,6 +51,14 @@ def clean(lines, refs_re):
         line = raw.rstrip('\n').strip()
         if not line:
             continue
+        # 参考文献页标题可能以标题占位符形式出现；先看是否触发分隔插入，
+        # 命中后丢弃该标题行（用 ## 参考文献 分隔符代替）。
+        probe = line.lstrip('#').strip().strip('*').strip()
+        if not in_refs and refs_re.match(probe):
+            out.append('## 参考文献')
+            in_refs = True
+            hit_refs_at = len(out)
+            continue
         # 丢弃结构标题（#/##/###）与位置标记（**c3**（x, y）/ **t1**（...））
         if line.startswith('#'):
             continue

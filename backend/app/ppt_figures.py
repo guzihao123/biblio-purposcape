@@ -1150,9 +1150,6 @@ def prepare_d_figures(
         if assets:
             attempt["status"] = f"已取得 {len(assets)} 张原图"
             bundle.assets.extend(assets)
-            if len(bundle.assets) >= 2:
-                bundle.attempts.append(attempt)
-                break
         else:
             attempt["status"] = "已定位全文但未取得可嵌入原图"
         bundle.attempts.append(attempt)
