@@ -171,8 +171,7 @@ def _research_gap_rows(text, mode):
 
 def _gap_signature(row):
     return (
-        _normalized_paragraph(row['direction']),
-        _normalized_paragraph(row['limitation']),
+        _normalized_paragraph(row['direction'])[:8],
         row['refs'],
     )
 
@@ -195,14 +194,28 @@ def _replace_c2_gap_table(body, c1_rows, c2_rows, citation_map):
         (_normalized_paragraph(row['direction']), _normalized_paragraph(row['limitation'])): row
         for row in c2_rows
     }
+    existing_prefix = {
+        (_normalized_paragraph(row['direction'])[:12], _normalized_paragraph(row['limitation'])[:12]): row
+        for row in c2_rows
+    }
     data_lines = []
     for row in c1_rows:
         matched = existing.get((
             _normalized_paragraph(row['direction']),
             _normalized_paragraph(row['limitation']),
+        )) or existing_prefix.get((
+            _normalized_paragraph(row['direction'])[:12],
+            _normalized_paragraph(row['limitation'])[:12],
         ))
-        tail = (matched or {}).get('tail') or '如何进一步验证该方向并明确证据边界'
-        evidence = ''.join(f'[{ref_to_display.get(ref, ref)}]' for ref in row['refs'])
+        tail = (matched or {}).get('tail') or '如何进一步验证该方向并明确证据边界（据摘要）'
+        mapped = [ref_to_display[ref] for ref in row['refs'] if ref in ref_to_display]
+        if matched and len(mapped) < len(tuple(row['refs'])):
+            fallback = [ref_to_display[ref] for ref in matched['refs'] if ref in ref_to_display]
+            if len(fallback) > len(mapped):
+                mapped = fallback
+        if not mapped:
+            continue
+        evidence = ''.join(f'[{display}]' for display in mapped)
         cells = [row['direction'], row['progress'], row['limitation'], evidence, tail]
         data_lines.append('| ' + ' | '.join(cells) + ' |\n')
 

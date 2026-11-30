@@ -773,3 +773,95 @@ def test_d_preflight_below_three_degrades_to_fulltext_pool(task, tmp_path, monke
     assert captured['allowed'] == [2, 1]
     report = json.loads((task_dir / 'pdf_preflight.json').read_text())
     assert report['enforced'] is False
+
+
+def test_gap_signature_tolerates_clipped_direction():
+    from app.orchestration import _gap_signature
+
+    long_row = {
+        'direction': '高精度机器学习模型与可解释规则模型之间存在权衡：人工神经网络。',
+        'limitation': '神经网络难以解释',
+        'refs': (2, 31),
+    }
+    clipped_row = {
+        'direction': '高精度机器学习模型与可解释。',
+        'limitation': '截断后的不足',
+        'refs': (2, 31),
+    }
+
+    assert _gap_signature(long_row) == _gap_signature(clipped_row)
+
+
+def test_replace_c2_gap_table_skips_unmapped_refs_and_labels_tail():
+    from app.orchestration import _replace_c2_gap_table
+
+    body = (
+        '# t\n\n## 研究空白分析表\n\n'
+        '| 研究方向 | 已有进展 | 现有不足 | 文献证据 | 可深入研究的问题 |\n'
+        '|---|---|---|---|---|\n'
+        '| 方向甲 | 进展 | 不足 | [1] | 问题甲 |\n\n'
+        '## 未来研究方向\n\n后续。\n'
+    )
+    c1_rows = [
+        {'direction': '方向甲', 'progress': '进展', 'limitation': '不足', 'refs': (1,), 'tail': '问题甲'},
+        {'direction': '方向乙', 'progress': '进展乙', 'limitation': '不足乙', 'refs': (99,), 'tail': '问题乙'},
+        {'direction': '方向丙', 'progress': '进展丙', 'limitation': '不足丙', 'refs': (2,), 'tail': '问题丙'},
+    ]
+    c2_rows = [
+        {'direction': '方向甲', 'progress': '进展', 'limitation': '不足', 'refs': (1,), 'tail': '问题甲'},
+    ]
+    citation_map = {'display_to_ref': {'1': 1, '2': 2}, 'ref_to_display': {'1': 1, '2': 2}}
+
+    replaced = _replace_c2_gap_table(body, c1_rows, c2_rows, citation_map)
+
+    assert '[99]' not in replaced
+    assert '方向乙' not in replaced
+    assert '方向丙' in replaced
+    assert '（据摘要）' in replaced
+
+
+def test_resolve_linkage_skips_replacement_for_tolerated_rows():
+    from app.orchestration import _resolve_c_pair_linkage
+
+    c1_text = (
+        '# C1\n\n## Research Gap 分析表\n\n'
+        '| 研究方向 | 已有进展 | 现有不足 | 文献证据 | 与本文研究问题的联系 |\n'
+        '|---|---|---|---|---|\n'
+        '| 高精度机器学习模型与可解释规则模型之间存在权衡 | 已有进展 | 难以解释 | [2][31] | 联系甲 |\n'
+        '| 既有研究多依赖固定特征集与单区域数据 | 已有进展 | 覆盖不足 | [35][38] | 联系乙 |\n'
+    )
+    c2_text = (
+        '# C2\n\n## 研究空白分析表\n\n'
+        '| 研究方向 | 已有进展 | 现有不足 | 文献证据 | 可深入研究的问题 |\n'
+        '|---|---|---|---|---|\n'
+        '| 高精度机器学习模型与可解释。 | 进展 | 难以解释 | [1][2] | 问题甲（据摘要） |\n'
+        '| 既有研究多依赖固定特征集。 | 进展 | 覆盖不足 | [3][4] | 问题乙（据摘要） |\n'
+    )
+    c2_map = {'display_to_ref': {'1': 2, '2': 31, '3': 35, '4': 38}, 'ref_to_display': {'2': 1, '31': 2, '35': 3, '38': 4}}
+
+    linkage = _resolve_c_pair_linkage(c1_text, c2_text, None, c2_map)
+
+    assert linkage['gap_consistent'] is True
+    assert linkage['gap_aligned'] is False
+    assert linkage['passed'] is True
+    assert linkage['bodies']['C2'] == c2_text or '衔接与重复检查' in linkage['bodies']['C2']
+
+
+def test_c2_render_keeps_all_gap_rows(tmp_path):
+    import copy
+
+    from app.writing import _rebuild_c2_body
+    from test_writing import component_data, make_task
+
+    data = copy.deepcopy(component_data('C2'))
+    task = make_task('C2', tmp_path, component_data=data)
+
+    rebuilt = _rebuild_c2_body(task)
+
+    assert rebuilt is not None
+    section = rebuilt.text.split('## 研究空白分析表', 1)[1].split('\n## ', 1)[0]
+    data_rows = [
+        line for line in section.splitlines()
+        if line.startswith('|') and '---' not in line and '研究方向' not in line
+    ]
+    assert len(data_rows) == len(data['gaps'])

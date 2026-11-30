@@ -2813,10 +2813,15 @@ _C2_TRIM_PROFILES = (
 def _render_c2_body_in_range(data, task, evidence):
     """按档位收紧行数/截断长度重渲染，直到标注后的字数回到 1200 以内；结构行永不删。"""
     text = ''
-    # 交付时还会追加“衔接与重复检查”段，预留约 100 字，避免最终正文顶破 1200。
-    target = C2_WORD_RANGE[1] - 140
+    pinned_gap = len(getattr(task, 'c1_gaps', None) or [])
+    # C1 对齐场景还要保留空白表行，衔接段也有固定开销，预留更大余量。
+    target = C2_WORD_RANGE[1] - (200 if pinned_gap else 140)
     for profile in _C2_TRIM_PROFILES:
-        text = _label_abstract_citations(_render_c2_body(data, task, **profile), evidence)
+        tightened = dict(profile)
+        if pinned_gap:
+            # 空白表行数必须与 C1 对齐，不能为压字数裁掉数据行；只允许截断单元格。
+            tightened['gap'] = None
+        text = _label_abstract_citations(_render_c2_body(data, task, **tightened), evidence)
         if _c2_word_count(text) <= target:
             break
     return text
