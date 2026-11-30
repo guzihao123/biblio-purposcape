@@ -2,8 +2,10 @@
 
 import json
 import os
+import re
 
 from app.config import get_settings
+from app.model_profiles import get_model_profile
 from app.recovery import retry_call
 
 try:
@@ -36,6 +38,7 @@ class ChatModel:
             or 'qwen-plus'
         )
         self.thinking = thinking
+        self.profile = get_model_profile(self.model, thinking)
         self.request_timeout = request_timeout if request_timeout is not None else (600 if thinking else 90)
         self.attempts = 1 if self.thinking else (1 if self.request_timeout >= 300 else 4)
         if client is not None:
@@ -53,33 +56,74 @@ class ChatModel:
         timeout = 600 if self.thinking else 90
         self._client = OpenAI(api_key=api_key, base_url=base_url, timeout=timeout, max_retries=0)
 
+    def _system_prompt(self, system_prompt):
+        if self.profile.prompt_style != 'deepseek_thinking':
+            return system_prompt
+        return (
+            system_prompt
+            + '\n\n输出契约：只输出一个 JSON 对象，不要 Markdown 代码块、不要解释、不要前后缀。'
+              '必须使用 payload schema 中的同名键；示例：{"key": "value"}。'
+        )
+
+    def _parse_json(self, response):
+        try:
+            choice = response.choices[0]
+            message = choice.message
+        except (AttributeError, IndexError, TypeError) as error:
+            raise ValueError('Qwen response did not contain valid JSON') from error
+        if getattr(choice, 'finish_reason', None) == 'length':
+            raise ValueError('Qwen response was truncated by max_tokens')
+        text = str(getattr(message, 'content', '') or '').strip()
+        if not text:
+            text = str(getattr(message, 'reasoning_content', '') or '').strip()
+        if not text:
+            raise ValueError('Qwen response did not contain JSON content')
+        fenced = re.sub(r'^```(?:json)?\s*', '', text, flags=re.I)
+        fenced = re.sub(r'\s*```$', '', fenced).strip()
+        try:
+            parsed = json.loads(fenced)
+        except json.JSONDecodeError:
+            starts = [index for index in (fenced.find('{'), fenced.find('[')) if index >= 0]
+            if not starts:
+                raise ValueError('Qwen response did not contain valid JSON') from None
+            try:
+                parsed, _ = json.JSONDecoder().raw_decode(fenced[min(starts):])
+            except json.JSONDecodeError as error:
+                raise ValueError('Qwen response did not contain valid JSON') from error
+        if not isinstance(parsed, (dict, list)):
+            raise ValueError('Qwen response must be a valid JSON object or array')
+        return parsed
+
     def complete_json(self, system_prompt, payload):
         """Request one JSON object/array and decode it without accepting prose."""
 
+        kwargs = {
+            'model': self.model,
+            'messages': [
+                {'role': 'system', 'content': self._system_prompt(system_prompt)},
+                {
+                    'role': 'user',
+                    'content': json.dumps(payload, ensure_ascii=False),
+                },
+            ],
+            'timeout': _request_timeout(self.request_timeout),
+        }
+        if self.profile.supports_json_mode:
+            kwargs['response_format'] = {'type': 'json_object'}
+        extra_body = {}
+        if self.profile.supports_thinking:
+            extra_body[self.profile.thinking_parameter] = self.thinking
+            if self.thinking and self.profile.reasoning_effort:
+                extra_body['reasoning_effort'] = self.profile.reasoning_effort
+        if extra_body:
+            kwargs['extra_body'] = extra_body
+        if self.profile.max_output_tokens:
+            kwargs['max_tokens'] = self.profile.max_output_tokens
+
         response = retry_call(
-            lambda: self._client.chat.completions.create(
-                model=self.model,
-                messages=[
-                    {'role': 'system', 'content': system_prompt},
-                    {
-                        'role': 'user',
-                        'content': json.dumps(payload, ensure_ascii=False),
-                    },
-                ],
-                response_format={'type': 'json_object'},
-                # Thinking mode costs ~9x latency on strict JSON extraction; writing opts back in.
-                extra_body={'enable_thinking': self.thinking},
-                timeout=_request_timeout(self.request_timeout),
-            ),
+            lambda: self._client.chat.completions.create(**kwargs),
             attempts=self.attempts,
             base_delay=1.0,
             max_delay=8.0,
         )
-        try:
-            content = response.choices[0].message.content
-            parsed = json.loads(content)
-        except (AttributeError, IndexError, TypeError, json.JSONDecodeError) as error:
-            raise ValueError('Qwen response did not contain valid JSON') from error
-        if not isinstance(parsed, (dict, list)):
-            raise ValueError('Qwen response must be a valid JSON object or array')
-        return parsed
+        return self._parse_json(response)

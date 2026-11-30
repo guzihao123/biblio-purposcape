@@ -1,4 +1,5 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -576,6 +577,23 @@ def test_c1_long_component_claims_are_compacted_into_word_range(tmp_path):
 
     assert _c1_body_shape_errors(repaired) == []
     assert 800 <= _c1_word_count(repaired) <= 1200
+
+
+def test_deepseek_profile_uses_deterministic_c_body_without_model_prose(tmp_path):
+    class ProfileModel:
+        profile = SimpleNamespace(deterministic_c_body=True)
+
+        def complete_json(self, *args, **kwargs):
+            raise AssertionError('deterministic C body must not call the model')
+
+    for mode, marker in (
+        ('C1', 'Research Gap 分析表'),
+        ('C2', '## 不同研究方向的综合分析'),
+    ):
+        task = make_task(mode, tmp_path / mode)
+        output = WritingService(workspace_root=tmp_path / mode, model=ProfileModel()).produce(task)
+        assert marker in output.body
+        assert '降级交付' not in output.body
 
 
 def test_c2_without_user_results_contains_comparison_template_and_no_invented_findings(tmp_path):

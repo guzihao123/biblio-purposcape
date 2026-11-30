@@ -3710,6 +3710,19 @@ class WritingService:
     def write_body(self, task, components, outline_sample, body_writer):
         report_stage_phase('generate', 'body')
         model_backed = body_writer is None and self.model is not None
+        profile = getattr(self.model, 'profile', None) if self.model is not None else None
+        if model_backed and task.mode.upper() in {'C1', 'C2'} and getattr(profile, 'deterministic_c_body', False):
+            rebuilt = (
+                _rebuild_c1_body(task)
+                if task.mode.upper() == 'C1'
+                else _rebuild_c2_body(task)
+            )
+            if rebuilt is not None:
+                task.events.append(WritingEvent(
+                    kind=f'{task.mode.lower()}_body_rebuilt',
+                    payload={'stage': 'body', 'deterministic': True, 'reason': 'model_profile'},
+                ))
+                return rebuilt
         if model_backed:
             def body_writer(context):
                 response = self.model.complete_json(
