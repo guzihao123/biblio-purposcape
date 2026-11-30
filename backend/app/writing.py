@@ -2589,9 +2589,16 @@ def _render_c2_body(data, task, keyword=None, rep=None, synthesis=None, route=No
                   '| ' + ' | '.join(C2_GAP_COLUMNS) + ' |',
                   '|' + '---|' * len(C2_GAP_COLUMNS)])
     for row, evidence_text in gap_ref_lines:
-        lines.append('| ' + ' | '.join(clip(row.get(key, ''), protect_cite=(key == 'evidence_text'))
-                                       if key != 'evidence_text' else clip(evidence_text, protect_cite=True)
-                                       for key in ('direction', 'progress', 'limitation', 'evidence_text', 'future_question')) + ' |')
+        future_question = clip(row.get('future_question', ''), protect_cite=True)
+        if '据摘要' not in future_question:
+            future_question += '（据摘要）'
+        lines.append('| ' + ' | '.join([
+            clip(row.get('direction', '')),
+            clip(row.get('progress', '')),
+            clip(row.get('limitation', '')),
+            clip(evidence_text, protect_cite=True),
+            future_question,
+        ]) + ' |')
 
     future_rows = list(data.get('future_directions') or [])
     if not future_rows:
@@ -2641,9 +2648,10 @@ _C2_TRIM_PROFILES = (
 def _render_c2_body_in_range(data, task, evidence):
     """按档位收紧行数/截断长度重渲染，直到标注后的字数回到 1200 以内；结构行永不删。"""
     text = ''
+    target = C2_WORD_RANGE[1] - 40
     for profile in _C2_TRIM_PROFILES:
         text = _label_abstract_citations(_render_c2_body(data, task, **profile), evidence)
-        if _c2_word_count(text) <= C2_WORD_RANGE[1]:
+        if _c2_word_count(text) <= target:
             break
     return text
 

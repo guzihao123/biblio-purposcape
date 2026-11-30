@@ -12,6 +12,8 @@ from app.writing import (
     _b_word_count,
     _c1_body_shape_errors,
     _c1_word_count,
+    _c2_body_shape_errors,
+    _c2_word_count,
     _normalize_b_headings,
     _normalize_c2_aliases,
     _rebuild_c1_body,
@@ -647,6 +649,20 @@ def test_c2_rebuild_backfills_gap_evidence_and_uses_aliases(tmp_path):
     assert '## 研究空白分析表' in rebuilt.text
     assert '[2]' in rebuilt.text
     assert '降级' not in rebuilt.text
+
+
+def test_c2_gap_rows_label_abstract_citations_and_stay_in_range(tmp_path):
+    task = make_task('C2', tmp_path)
+
+    rebuilt = _rebuild_c2_body(task)
+
+    assert rebuilt is not None
+    assert '（据摘要）' in rebuilt.text
+    assert _c2_body_shape_errors(rebuilt.text, check_count=True) == []
+    assert _c2_word_count(rebuilt.text) <= 1200
+
+
+def test_d_has_nine_part_inputs_method_table_and_three_complete_reading_pages(tmp_path):
     service = WritingService(workspace_root=tmp_path)
     task = make_task('D', tmp_path)
     components = service.produce_components(task)
