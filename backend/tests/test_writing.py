@@ -1409,3 +1409,24 @@ def test_c2_emergency_body_is_valid_when_normal_rebuild_fails(tmp_path):
     assert rebuilt is not None
     assert _c2_body_shape_errors(rebuilt.text, check_count=True) == []
     assert 800 <= _c2_word_count(rebuilt.text) <= 1200
+
+
+def test_c2_body_uses_c1_gap_override_without_touching_components(tmp_path):
+    data = component_data('C2')
+    task = make_task('C2', tmp_path, component_data=data)
+    task.c1_gaps = [
+        {
+            'direction': 'C1 对齐方向',
+            'progress': 'C1 进展',
+            'limitation': 'C1 不足',
+            'evidence_text': '[1]',
+            'future_question': '如何验证？（据摘要）',
+            'evidence': [{'claim': 'c1 claim', 'refs': [1], 'quotes': {'1': PAPERS[0]['abstract']}}],
+        },
+    ]
+
+    rebuilt = _rebuild_c2_body(task)
+
+    assert rebuilt is not None
+    assert 'C1 对齐方向' in rebuilt.text
+    assert _c2_body_shape_errors(rebuilt.text, check_count=True) == []

@@ -1160,12 +1160,7 @@ class Orchestrator:
                 c1_data = getattr(written['C1'].components, 'data', {}) or {}
                 c2_gaps = _c2_gaps_from_c1(c1_text, c1_data)
                 if c2_gaps:
-                    writing.produce_components(writing_task)
-                    writing_task.component_data['gaps'] = c2_gaps
-                    from app.writing import _backfill_c2_row_evidence
-                    writing_task.component_data, _ = _backfill_c2_row_evidence(
-                        writing_task.component_data, papers,
-                    )
+                    writing_task.c1_gaps = c2_gaps
             output = writing.produce(writing_task)
             written[mode] = output
             subtask_dir = self.artifact_root / writing_task.id

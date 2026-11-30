@@ -2876,8 +2876,13 @@ def _rebuild_c2_body(task):
     try:
         if not isinstance(task.component_data, dict):
             return None
-        task.component_data = _normalize_c2_aliases(task.component_data)
-        task.component_data, _ = _backfill_c2_row_evidence(task.component_data, task.papers)
+        data = dict(task.component_data)
+        c1_gaps = getattr(task, 'c1_gaps', None)
+        if c1_gaps:
+            data['gaps'] = [deepcopy(row) for row in c1_gaps if isinstance(row, dict)]
+        data = _normalize_c2_aliases(data)
+        data, _ = _backfill_c2_row_evidence(data, task.papers)
+        task.component_data = data
         evidence = EvidenceAuditor(task.papers).audit_data(task.component_data)
         text = _render_c2_body_in_range(task.component_data, task, evidence)
         evidence = _ensure_pool_ledger(evidence, task.papers, text)
