@@ -39,6 +39,8 @@ services:
         value: "10"
       - key: TASK_QUEUE_NAME
         value: landscape-v2
+      - key: D_FIGURE_REF_TIMEOUT_SECONDS
+        value: "300"
 
   - type: worker
     name: landscape-worker
@@ -78,6 +80,8 @@ services:
         value: "10"
       - key: TASK_QUEUE_NAME
         value: landscape-v2
+      - key: D_FIGURE_REF_TIMEOUT_SECONDS
+        value: "300"
       - key: WEB_API_ORIGIN
         value: https://biblio-purposcape.onrender.com
 
