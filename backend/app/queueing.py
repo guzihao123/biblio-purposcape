@@ -483,7 +483,11 @@ def run_stage(task_id, stage, session_id=None, job_id=None, input_hash=None):
             db.close()
             # Fine-grained phases are reported through an injected reporter;
             # stage services keep their two-argument signature.
-            from app.progress_reporter import TaskProgressReporter, stage_reporting
+            from app.progress_reporter import (
+                TaskProgressReporter,
+                stage_reporting,
+                start_stage_heartbeat,
+            )
 
             reporter = TaskProgressReporter(
                 task_id, stage, session_factory=SessionLocal
@@ -499,10 +503,16 @@ def run_stage(task_id, stage, session_id=None, job_id=None, input_hash=None):
                     message=SAFE_TIMEOUT_MESSAGE,
                 )
 
-            with stage_reporting(reporter), StageWatchdog(
-                stage, task_id, on_timeout=persist_timeout
-            ):
-                result = service(stage_task, stage_input) or {}
+            stop_heartbeat = None
+            try:
+                with stage_reporting(reporter), StageWatchdog(
+                    stage, task_id, on_timeout=persist_timeout
+                ):
+                    stop_heartbeat = start_stage_heartbeat()
+                    result = service(stage_task, stage_input) or {}
+            finally:
+                if stop_heartbeat is not None:
+                    stop_heartbeat()
             # Checkpoint and completion use a fresh session so a pooled TLS
             # connection that died during the stage can be replaced and retried.
             return _finalize_success_with_retry(task_id, stage, input_hash, result)

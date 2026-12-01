@@ -42,11 +42,17 @@ class StageReporter(Protocol):
     def update(self, phase: str, message: str, percent: int) -> None:
         ...
 
+    def touch(self) -> None:
+        ...
+
 
 class NullReporter:
     """Reporter used when progress persistence is unavailable or unnecessary."""
 
     def update(self, phase: str, message: str, percent: int) -> None:
+        return None
+
+    def touch(self) -> None:
         return None
 
 
@@ -80,6 +86,26 @@ class TaskProgressReporter:
             # stage result or convert a reporting failure into a task failure.
             pass
 
+    def touch(self) -> None:
+        """刷新 updated_at，供长静默操作期间保持阶段存活信号。"""
+        try:
+            from datetime import datetime, timezone
+
+            from app.db import SessionLocal, retry_session_operation
+
+            factory = self._session_factory or SessionLocal
+
+            def write(db):
+                progress = db.get(TaskProgress, self.task_id)
+                if progress is None:
+                    return
+                progress.updated_at = datetime.now(timezone.utc)
+                db.commit()
+
+            retry_session_operation(factory, write)
+        except Exception:
+            pass
+
 
 _current_reporter: ContextVar[Optional[StageReporter]] = ContextVar(
     'stage_reporter', default=None
@@ -105,6 +131,30 @@ class stage_reporting:
 
 def current_reporter():
     return _current_reporter.get() or NullReporter()
+
+
+def start_stage_heartbeat(interval_seconds=None):
+    """Best-effort background heartbeat; returns a stop() callable."""
+    import os
+    import threading
+
+    if interval_seconds is None:
+        try:
+            interval_seconds = float(os.environ.get('STAGE_HEARTBEAT_SECONDS', '120'))
+        except ValueError:
+            interval_seconds = 120.0
+    stop = threading.Event()
+
+    def loop():
+        while not stop.wait(max(0.05, interval_seconds)):
+            try:
+                current_reporter().touch()
+            except Exception:
+                pass
+
+    thread = threading.Thread(target=loop, daemon=True, name='stage-heartbeat')
+    thread.start()
+    return stop.set
 
 
 def report_phase(phase: str, message: str, percent: int, reporter=None) -> None:

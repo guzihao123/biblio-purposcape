@@ -495,3 +495,36 @@ def test_markdown_tables_are_exported_as_real_word_tables(tmp_path):
     assert len(document.tables) == 1
     assert document.tables[0].rows[0].cells[0].text == '文献'
     assert document.tables[0].rows[1].cells[1].text == '损失校准'
+
+
+def test_progress_reporter_touch_refreshes_updated_at(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.models import Base, InviteSession, Task, TaskProgress
+    from app.progress_reporter import TaskProgressReporter
+
+    engine = create_engine(
+        'sqlite://', connect_args={'check_same_thread': False}, poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    with factory() as db:
+        db.add(InviteSession(id='heartbeat-owner'))
+        db.add(Task(id='heartbeat-task', session_id='heartbeat-owner', state='generating'))
+        old = datetime.now(timezone.utc) - timedelta(minutes=30)
+        db.add(TaskProgress(task_id='heartbeat-task', message='m', percent=0, updated_at=old))
+        db.commit()
+
+    TaskProgressReporter('heartbeat-task', 'generate', session_factory=factory).touch()
+
+    with factory() as db:
+        progress = db.get(TaskProgress, 'heartbeat-task')
+        assert progress.updated_at is not None
+        refreshed = progress.updated_at
+        if refreshed.tzinfo is None:
+            refreshed = refreshed.replace(tzinfo=timezone.utc)
+        assert refreshed > old + timedelta(minutes=20)
