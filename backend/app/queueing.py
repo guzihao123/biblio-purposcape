@@ -42,6 +42,7 @@ QUEUE_NAME = os.environ.get('TASK_QUEUE_NAME', 'landscape')
 SAFE_FAILURE_MESSAGE = '任务执行失败，请稍后重试。'
 SAFE_ENQUEUE_MESSAGE = '任务暂时无法排队，请稍后重试。'
 SAFE_TIMEOUT_MESSAGE = '任务执行超时，已终止，请稍后重试。'
+CLIENT_LEFT_MESSAGE = '客户端已离开（长时间未拉取任务），已停止后续阶段；请重新发起任务。'
 DEFAULT_STAGE_JOB_TIMEOUT_SECONDS = 3600
 
 
@@ -503,10 +504,27 @@ def run_stage(task_id, stage, session_id=None, job_id=None, input_hash=None):
                     message=SAFE_TIMEOUT_MESSAGE,
                 )
 
+            def persist_client_left():
+                _record_failure_in_new_session(
+                    task_id,
+                    stage,
+                    input_hash,
+                    'client lease expired during stage',
+                    event_type='client_lease_expired',
+                    message=CLIENT_LEFT_MESSAGE,
+                )
+
+            from app.task_lease import lease_alive, lease_enabled
+
+            lease_check = (lambda: lease_alive(task_id)) if lease_enabled() else None
             stop_heartbeat = None
             try:
                 with stage_reporting(reporter), StageWatchdog(
-                    stage, task_id, on_timeout=persist_timeout
+                    stage,
+                    task_id,
+                    on_timeout=persist_timeout,
+                    lease_check=lease_check,
+                    on_lease_lost=persist_client_left if lease_check else None,
                 ):
                     stop_heartbeat = start_stage_heartbeat()
                     result = service(stage_task, stage_input) or {}
@@ -609,6 +627,19 @@ class QueueAdapter:
 
             return enqueue_remote_stage(self, task_id, stage, session_id)
         factory = self._session_factory or SessionLocal
+        from app.task_lease import lease_alive
+
+        if not lease_alive(task_id, self.connection):
+            _record_failure_in_new_session(
+                task_id,
+                stage,
+                None,
+                'client lease expired before stage enqueue',
+                session_factory=factory,
+                event_type='client_lease_expired',
+                message=CLIENT_LEFT_MESSAGE,
+            )
+            return None
         input_hash = None
         for attempt in range(DB_RETRY_ATTEMPTS):
             try:

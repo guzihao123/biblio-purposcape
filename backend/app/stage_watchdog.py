@@ -86,6 +86,8 @@ class StageWatchdog:
         hard_timeout_seconds=None,
         exit_fn=None,
         on_timeout=None,
+        lease_check=None,
+        on_lease_lost=None,
         clock=None,
     ):
         self.stage = str(stage)
@@ -104,6 +106,8 @@ class StageWatchdog:
         self.hard_timeout_seconds = hard_timeout
         self._exit_fn = exit_fn or os._exit
         self._on_timeout = on_timeout
+        self._lease_check = lease_check
+        self._on_lease_lost = on_lease_lost
         self._clock = clock or time.monotonic
         self._started_at = 0.0
         self._stop = threading.Event()
@@ -167,6 +171,9 @@ class StageWatchdog:
                 return
             if next_heartbeat is not None and now >= next_heartbeat:
                 self._heartbeat(now)
+                if self._lease_check is not None and not self._lease_check():
+                    self._client_left(now)
+                    return
                 next_heartbeat += self.heartbeat_seconds
                 if next_heartbeat <= now:
                     next_heartbeat = now + self.heartbeat_seconds
@@ -199,6 +206,35 @@ class StageWatchdog:
         )
         worker.start()
         worker.join(timeout=10.0)
+
+    def _client_left(self, now):
+        _emit(self._header('CLIENT LEFT', now))
+        callback = self._on_lease_lost
+
+        def persist():
+            if callback is None:
+                return
+            try:
+                callback()
+            except Exception:
+                pass
+
+        if callback is not None:
+            worker = threading.Thread(
+                target=persist,
+                name='stage-watchdog-lease',
+                daemon=True,
+            )
+            worker.start()
+            worker.join(timeout=10.0)
+        try:
+            sys.stderr.flush()
+        except Exception:
+            pass
+        try:
+            self._exit_fn(1)
+        except Exception:
+            pass
 
     def _hard_timeout(self, now):
         _emit(self._header('HARD TIMEOUT', now))

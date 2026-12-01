@@ -19,3 +19,11 @@ def isolated_rate_limiter(monkeypatch):
 def offline_fulltext_plan(monkeypatch):
     monkeypatch.setenv('FULLTEXT_PLAN_NETWORK', 'false')
     yield
+
+
+@pytest.fixture(autouse=True)
+def disable_task_lease_by_default(monkeypatch):
+    # Stage enqueueing in tests has no polling client; lease behavior is covered
+    # explicitly in test_task_lease.py.
+    monkeypatch.setenv('TASK_LEASE_ENABLED', 'false')
+    yield

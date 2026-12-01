@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.answer_validation import read_answer_body
 from app.artifacts import ArtifactStore, RemoteArtifact, save_internal_artifact
+from app.task_lease import touch_task_lease
 from app.candidates import CandidateService
 from app.config import get_settings
 from app.db import (
@@ -343,7 +344,9 @@ def read_task(
             return _remote_task(db, remote, session)
         except Exception as error:
             _sites_raise(error)
-    return task_payload(db, _owned_task(task_id, session, db))
+    task = _owned_task(task_id, session, db)
+    touch_task_lease(task.id)
+    return task_payload(db, task)
 
 
 class AnswerRequest(BaseModel):
@@ -494,6 +497,7 @@ async def answer_task_card(
             _sites_raise(error)
 
     task = _owned_task(task_id, session, db)
+    touch_task_lease(task.id)
     decision = answer_card_with_decision(task.id, card_id, value, session)
     result = decision.result
     db.expire_all()
@@ -757,6 +761,7 @@ def resume_failed_generate(
             raise HTTPException(status_code=409, detail='Generate stage was already resumed')
     task.state = 'generating'
     db.commit()
+    touch_task_lease(task.id)
     stage = 'generate' if (ArtifactStore().root / task.id / 'papers.json').is_file() else 'recover_generate'
     try:
         queue_adapter.enqueue_stage(task.id, stage, session_id=task.session_id)
