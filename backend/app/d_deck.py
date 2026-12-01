@@ -90,8 +90,9 @@ def _fit_text(text, width, height, size, line=1.12):
         kept.append(char)
         used += weight
     clipped = ''.join(kept).rstrip()
-    if ' ' in clipped[-24:]:
-        clipped = clipped.rsplit(' ', 1)[0]
+    head, _, tail = clipped.rpartition(' ')
+    if head and tail and all(ord(ch) < 128 for ch in tail) and len(tail) < 18:
+        clipped = head.rstrip()
     clipped = re.sub(r'（(?:据|据摘|据摘要|部分|部分据|部分据摘|部分据摘要)?$', '', clipped).rstrip('，；、 ')
     if suffix:
         # 截断后为保留标注，去掉可能残留的半截引用簇再补全标注。
@@ -247,6 +248,73 @@ class DDeck:
                                      X(pw), X(ph))
         if caption:
             self.text(slide, caption, x + 12, y + h - 30, w - 24, 24, FS_META, MUTED)
+
+    def schematic(self, slide, ref, card, box, reason, oa_url):
+        """无原文图时的概念示意：研究问题→方法→发现→局限 四步链路。"""
+        x0, y0, w0, h0 = box
+        pad = 14
+        self.shape(slide, x0, y0, w0, h0, WHITE, LINE)
+        chip_w = 84
+        self.shape(slide, x0 + pad, y0 + 10, chip_w, 20, DEEP, DEEP)
+        self.text(slide, '非原文图', x0 + pad, y0 + 10, chip_w, 20, FS_META, WHITE, True,
+                  PP_ALIGN.CENTER, MSO_ANCHOR.MIDDLE, label_refs=False)
+        self.text(slide, f'[{ref}] 概念示意 · 研究链路', x0 + pad + chip_w + 10, y0 + 8,
+                  w0 - chip_w - 3 * pad, 24, FS_BODY, INK, True, label_refs=False)
+        nodes = [
+            ('01', '研究问题', card.get('research_question')),
+            ('02', '方法', card.get('method')),
+            ('03', '主要发现', card.get('findings')),
+            ('04', '局限', card.get('limitations')),
+        ]
+        accents = (PRIM, DEEP, PRIM, DEEP)
+        top = y0 + 40
+        bottom = y0 + h0 - 30
+        area_h = bottom - top
+        area_w = w0 - 2 * pad
+        vertical = area_h > area_w * 0.35
+        if vertical:
+            gap = 8
+            node_h = (area_h - gap * 3) / 4
+            for index, (num, label, value) in enumerate(nodes):
+                ny = top + index * (node_h + gap)
+                self.shape(slide, x0 + pad, ny, area_w, node_h,
+                           TINT2 if index % 2 == 0 else WHITE, LINE)
+                self.shape(slide, x0 + pad, ny, 5, node_h, accents[index], accents[index], False)
+                self.shape(slide, x0 + pad + 12, ny + node_h / 2 - 10, 20, 20,
+                           accents[index], accents[index])
+                self.text(slide, num, x0 + pad + 12, ny + node_h / 2 - 10, 20, 20, FS_META, WHITE,
+                          True, PP_ALIGN.CENTER, MSO_ANCHOR.MIDDLE, label_refs=False)
+                self.text(slide, label, x0 + pad + 40, ny + 4, area_w - 54, 18, FS_META,
+                          accents[index], True, label_refs=False)
+                self.text(slide, _clip(str(value or '见精读表'), 44), x0 + pad + 40, ny + 22,
+                          area_w - 54, node_h - 26, FS_META, BODY, label_refs=False)
+                if index < 3:
+                    arrow = slide.shapes.add_shape(MSO_SHAPE.DOWN_ARROW, X(x0 + w0 / 2 - 6),
+                                                   X(ny + node_h + 1), X(12), X(gap - 2))
+                    arrow.fill.solid(); arrow.fill.fore_color.rgb = C(PRIM); arrow.line.fill.background()
+        else:
+            gap = 22
+            node_w = (area_w - gap * 3) / 4
+            for index, (num, label, value) in enumerate(nodes):
+                nx = x0 + pad + index * (node_w + gap)
+                self.shape(slide, nx, top, node_w, area_h,
+                           TINT2 if index % 2 == 0 else WHITE, LINE)
+                self.shape(slide, nx, top, node_w, 5, accents[index], accents[index], False)
+                self.shape(slide, nx + 10, top + 14, 20, 20, accents[index], accents[index])
+                self.text(slide, num, nx + 10, top + 14, 20, 20, FS_META, WHITE, True,
+                          PP_ALIGN.CENTER, MSO_ANCHOR.MIDDLE, label_refs=False)
+                self.text(slide, label, nx + 36, top + 12, node_w - 44, 20, FS_META,
+                          accents[index], True, label_refs=False)
+                self.text(slide, _clip(str(value or '见精读表'), 40), nx + 10, top + 40,
+                          node_w - 20, area_h - 50, FS_META, BODY, label_refs=False)
+                if index < 3:
+                    arrow = slide.shapes.add_shape(MSO_SHAPE.RIGHT_ARROW, X(nx + node_w + 3),
+                                                   X(top + area_h / 2 - 6), X(gap - 8), X(12))
+                    arrow.fill.solid(); arrow.fill.fore_color.rgb = C(PRIM); arrow.line.fill.background()
+        self.shape(slide, x0 + pad, y0 + h0 - 26, area_w, 1, LINE, LINE, False)
+        self.text(slide,
+                  f'示意图依据：该篇摘要字段（非原文图）。原文图未取得：{_clip(reason, 34)} · OA：{_clip(oa_url or "未提供", 38)}',
+                  x0 + pad, y0 + h0 - 22, area_w, 18, FS_META, MUTED, label_refs=False)
 
     def table(self, slide, rows, x, y, w, h, widths=None, font=FS_TABLE, header=True):
         nr, nc = len(rows), len(rows[0])
@@ -631,52 +699,9 @@ class DDeck:
                                       'acquisition': asset.acquisition, 'caption': asset.caption,
                                       'degraded': False, 'reason': ''})
             else:
-                x0, y0, w0, h0 = img_box
                 attempt = self.ref_attempt(ref)
                 reason = '; '.join((attempt.get('failures') or [])[:1]) or '未取得 OA 原图'
-                self.shape(slide, x0, y0, w0, h0, WHITE, LINE)
-                self.text(slide, f'[{ref}] 概念示意（非原文图，依据摘要字段）',
-                          x0 + 14, y0 + 8, w0 - 28, 26, FS_META, WARM, True)
-                nodes = [
-                    ('研究问题', card.get('research_question')),
-                    ('方法', card.get('method')),
-                    ('主要发现', card.get('findings')),
-                    ('局限', card.get('limitations')),
-                ]
-                inner_x, inner_y = x0 + 14, y0 + 40
-                inner_w, inner_h = w0 - 28, h0 - 40 - 30
-                vertical = h0 > w0 * 0.7
-                gap = 10 if vertical else 18
-                node_text = [f'{label}：{_clip(str(value or "见精读表"), 26 if vertical else 34)}'
-                             for label, value in nodes]
-                for index, label_text in enumerate(node_text):
-                    if vertical:
-                        node_h = (inner_h - gap * 3) / 4
-                        ny = inner_y + index * (node_h + gap)
-                        self.shape(slide, inner_x, ny, inner_w, node_h,
-                                   TINT2 if index % 2 == 0 else WHITE, LINE)
-                        self.text(slide, label_text, inner_x + 8, ny + 4, inner_w - 16, node_h - 8, FS_META, BODY)
-                        if index < 3:
-                            arrow = slide.shapes.add_shape(
-                                MSO_SHAPE.DOWN_ARROW, X(inner_x + inner_w / 2 - 7),
-                                X(ny + node_h + 1), X(14), X(gap - 2),
-                            )
-                            arrow.fill.solid(); arrow.fill.fore_color.rgb = C(PRIM); arrow.line.fill.background()
-                    else:
-                        node_w = (inner_w - gap * 3) / 4
-                        nx = inner_x + index * (node_w + gap)
-                        self.shape(slide, nx, inner_y, node_w, inner_h,
-                                   TINT2 if index % 2 == 0 else WHITE, LINE)
-                        self.text(slide, label_text, nx + 8, inner_y + 6, node_w - 16, inner_h - 12, FS_META, BODY)
-                        if index < 3:
-                            arrow = slide.shapes.add_shape(
-                                MSO_SHAPE.RIGHT_ARROW, X(nx + node_w + 2),
-                                X(inner_y + inner_h / 2 - 7), X(gap - 4), X(14),
-                            )
-                            arrow.fill.solid(); arrow.fill.fore_color.rgb = C(PRIM); arrow.line.fill.background()
-                self.text(slide,
-                          f'非原文图；原始图未取得（{_clip(reason, 40)}），原文入口：{_clip(self.oa_url(ref) or "未提供", 48)}',
-                          x0 + 14, y0 + h0 - 26, w0 - 28, 20, FS_META, MUTED)
+                self.schematic(slide, ref, card, img_box, reason, self.oa_url(ref))
                 self.manifest.append({'page': len(self.records), 'kind': 'schematic', 'name': f'ref{ref} 概念示意',
                                       'ref_no': ref, 'degraded': True, 'allow_degraded': True,
                                       'non_original': True,
