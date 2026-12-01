@@ -82,6 +82,8 @@ services:
         value: landscape-v2
       - key: D_FIGURE_REF_TIMEOUT_SECONDS
         value: "300"
+      - key: WORKER_CONCURRENCY
+        value: "2"
       - key: WEB_API_ORIGIN
         value: https://biblio-purposcape.onrender.com
 
