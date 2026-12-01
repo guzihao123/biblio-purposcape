@@ -70,6 +70,90 @@ def test_year_and_topic_pages_exist(d_delivery):
     assert '主题分布' in slide_xml(d_delivery, 6)
 
 
+def test_reading_page_titles_keep_full_reason_without_ellipsis(d_delivery):
+    deck = next(path for path in d_delivery.artifacts.values() if path.name.endswith('组会汇报.pptx'))
+    checked = 0
+    with zipfile.ZipFile(deck) as archive:
+        slides = sorted(
+            name for name in archive.namelist()
+            if re.fullmatch(r'ppt/slides/slide\d+\.xml', name)
+        )
+        for name in slides:
+            xml = archive.read(name).decode('utf-8')
+            if '05 代表作精读' not in xml:
+                continue
+            texts = re.findall(r'<a:t>([^<]*)</a:t>', xml)
+            assert len(texts) >= 2, name
+            title = texts[1]
+            assert title and title != '05 代表作精读', (name, title)
+            assert not title.endswith('…'), (name, title)
+            assert not title.endswith('。'), (name, title)
+            assert not re.match(r'^\[\d+\]', title), (name, title)
+            checked += 1
+    assert checked >= 3
+
+
+def test_reference_pages_have_plain_title_and_table_rows(d_delivery):
+    deck = next(path for path in d_delivery.artifacts.values() if path.name.endswith('组会汇报.pptx'))
+    checked = 0
+    with zipfile.ZipFile(deck) as archive:
+        slides = sorted(
+            name for name in archive.namelist()
+            if re.fullmatch(r'ppt/slides/slide\d+\.xml', name)
+        )
+        for name in slides:
+            xml = archive.read(name).decode('utf-8')
+            texts = re.findall(r'<a:t>([^<]*)</a:t>', xml)
+            if '参考文献' not in texts:
+                continue
+            assert '编号与正文引用一致' not in xml, name
+            assert '<p:graphicFrame' in xml, name
+            checked += 1
+    assert checked >= 1
+
+
+def test_citations_render_as_superscript_markers(d_delivery):
+    deck = next(path for path in d_delivery.artifacts.values() if path.name.endswith('组会汇报.pptx'))
+    with zipfile.ZipFile(deck) as archive:
+        count = 0
+        for name in archive.namelist():
+            if not re.fullmatch(r'ppt/slides/slide\d+\.xml', name):
+                continue
+            count += archive.read(name).decode('utf-8').count('baseline="30000"')
+    assert count >= 3
+
+
+def test_d_deck_contains_no_ellipsis(d_delivery):
+    deck = next(path for path in d_delivery.artifacts.values() if path.name.endswith('组会汇报.pptx'))
+    clipped = []
+    with zipfile.ZipFile(deck) as archive:
+        for name in archive.namelist():
+            if not re.fullmatch(r'ppt/slides/slide\d+\.xml', name):
+                continue
+            xml = archive.read(name).decode('utf-8')
+            clipped.extend(t for t in re.findall(r'<a:t>([^<]*)</a:t>', xml) if '…' in t)
+    assert not clipped, clipped[:5]
+
+
+def test_summary_and_trend_pages_avoid_content_ellipsis(d_delivery):
+    deck = next(path for path in d_delivery.artifacts.values() if path.name.endswith('组会汇报.pptx'))
+    checked = 0
+    with zipfile.ZipFile(deck) as archive:
+        slides = sorted(
+            name for name in archive.namelist()
+            if re.fullmatch(r'ppt/slides/slide\d+\.xml', name)
+        )
+        for name in slides:
+            xml = archive.read(name).decode('utf-8')
+            if '06 研究不足与发展趋势' not in xml and '08 总结与讨论' not in xml:
+                continue
+            texts = re.findall(r'<a:t>([^<]*)</a:t>', xml)
+            clipped = [t for t in texts if t.endswith('…')]
+            assert not clipped, (name, clipped)
+            checked += 1
+    assert checked >= 3
+
+
 LEGEND_ENTRY_BUDGET_EM = 8.0
 _LATIN_EM = 0.56
 _SPACE_EM = 0.4
@@ -132,6 +216,62 @@ def test_fit_text_clips_to_box_capacity_and_keeps_short_text():
     fitted = _fit_text(long_text, 300, 120, 22)
     assert fitted.endswith('…')
     assert len(fitted) < len(long_text)
+
+
+def test_long_titles_shrink_to_fit_without_ellipsis():
+    from app.d_deck import FS_TITLE, _fit_text, _title_size
+
+    title = '[18] 探讨深度学习在事故严重度预测中的架构优化与敏感性分析'
+    assert _fit_text(title, 1136, 66, FS_TITLE).endswith('…')
+
+    size = _title_size(title)
+    assert 18 <= size < FS_TITLE
+    assert _fit_text(title, 1136, 66, size) == title
+
+    assert _title_size('[3] 方法对比') == FS_TITLE
+
+
+def test_reading_page_title_uses_paper_title_not_reason_sentence():
+    from app.d_deck import _reading_title
+
+    card = {
+        'ref': 18,
+        'title': '基于前馈神经网络的致命事故严重度风险因素探索研究。',
+        'reason': '探讨深度学习在事故严重度预测中的架构优化与敏感性分析。',
+    }
+    assert _reading_title(card) == '基于前馈神经网络的致命事故严重度风险因素探索研究'
+
+    fallback = {'ref': 7, 'reason': '聚焦可持续交通背景下弱势道路使用者的伤害机制。'}
+    assert _reading_title(fallback) == '聚焦可持续交通背景下弱势道路使用者的伤害机制'
+
+
+def test_long_english_title_gets_two_line_budget_without_ellipsis():
+    from app.d_deck import _fit_text, _title_size
+
+    title = ('Sphingolipid synthesis in tumor-associated macrophages confers '
+             'immunotherapy resistance in hepatocellular carcinoma')
+    size = _title_size(title)
+    assert size == 20
+    assert _fit_text(title, 1136, 66, size, lines_override=2) == title
+
+
+def test_card_body_shrinks_to_fit_without_ellipsis():
+    from app.d_deck import _fit_text, _shrink_size
+
+    body = '六隐藏层FFNN模型表现最优，年龄与未系安全带显著增加致死率'
+    assert _fit_text(body, 320, 136, 22).endswith('…')
+    size = _shrink_size(body, 320, 136, 22)
+    assert 13.5 <= size < 22
+    assert _fit_text(body, 320, 136, size) == body
+
+
+def test_method_page_titles_stay_distinct_within_a_family():
+    from app.d_deck import _method_title
+
+    first = {'family': '数据驱动与机器学习', 'technique': '随机森林与SHAP解释方法'}
+    second = {'family': '数据驱动与机器学习', 'technique': 'GIS核密度与空间热点分析'}
+    assert _method_title(first) == '数据驱动与机器学习 · 随机森林与SHAP解释方法'
+    assert _method_title(first) != _method_title(second)
 
 
 def test_ppt_citations_add_abstract_labels_for_b_level_refs():

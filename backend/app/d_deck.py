@@ -65,7 +65,7 @@ def _weighted_length(text):
     return total
 
 
-def _fit_text(text, width, height, size, line=1.12):
+def _fit_text(text, width, height, size, line=1.12, lines_override=None):
     text = re.sub(r'[ \t]+', ' ', str(text or '')).strip()
     if not text:
         return ''
@@ -76,7 +76,10 @@ def _fit_text(text, width, height, size, line=1.12):
             text = text[:-len(label)].rstrip()
             break
     chars_per_line = max(4, int((width * 0.66) / max(1.0, size)))
-    lines = max(1, int((height * 0.55) / max(1.0, size * line)))
+    if lines_override:
+        lines = max(1, int(lines_override))
+    else:
+        lines = max(1, int((height * 0.55) / max(1.0, size * line)))
     capacity = max(4.0, chars_per_line * lines) - len(suffix)
     if _weighted_length(text) <= capacity:
         return text + suffix
@@ -98,6 +101,86 @@ def _fit_text(text, width, height, size, line=1.12):
         # 截断后为保留标注，去掉可能残留的半截引用簇再补全标注。
         return clipped.rstrip('，；、 ') + '…' + suffix
     return clipped + '…'
+
+
+def _title_size(text, width=1136, height=66, max_size=FS_TITLE, min_size=18, line=1.12):
+    weight = _weighted_length(text)
+    for size in range(int(max_size), min_size - 1, -1):
+        chars_per_line = max(4, int((width * 0.66) / max(1.0, size)))
+        # 20 号及以下允许标题排两行，避免长论文题目被截成省略号。
+        lines = 2 if size <= 20 else max(1, int((height * 0.55) / max(1.0, size * line)))
+        if weight <= chars_per_line * lines:
+            return size
+    return min_size
+
+
+def _box_capacity(width, height, size, line=1.12, lines_override=None):
+    chars_per_line = max(4, int((width * 0.66) / max(1.0, size)))
+    if lines_override:
+        lines = max(1, int(lines_override))
+    else:
+        lines = max(1, int((height * 0.55) / max(1.0, size * line)))
+    return max(4.0, chars_per_line * lines)
+
+
+def _text_fits(text, width, height, size, line=1.12, lines_override=None):
+    processed = str(text or '')
+    suffix = ''
+    for label in ('（部分据摘要）', '（据摘要）'):
+        if processed.endswith(label):
+            suffix = label
+            processed = processed[:-len(label)].rstrip()
+            break
+    return _weighted_length(processed) <= _box_capacity(width, height, size, line, lines_override) - len(suffix)
+
+
+def _shrink_size(text, width, height, size, min_size=13.5, line=1.12, lines_override=None):
+    current = float(size)
+    while current > min_size and not _text_fits(text, width, height, current, line, lines_override):
+        current = max(min_size, current - 0.5)
+    return current
+
+
+_CITE_RUN = re.compile(r'(?:\[\d+\])+')
+
+
+def _style_run(run, size, color, bold):
+    run.font.name = FONT
+    run.font.size = Pt(size)
+    run.font.bold = bool(bold)
+    run.font.color.rgb = C(color)
+
+
+def _add_runs(paragraph, text, size, color, bold, cite_marks=True):
+    pos = 0
+    matches = _CITE_RUN.finditer(text) if cite_marks else ()
+    for match in matches:
+        if match.start() > pos:
+            run = paragraph.add_run()
+            run.text = text[pos:match.start()]
+            _style_run(run, size, color, bold)
+        run = paragraph.add_run()
+        run.text = match.group(0)
+        _style_run(run, size, color, bold)
+        run._r.get_or_add_rPr().set('baseline', '30000')
+        pos = match.end()
+    if pos < len(text):
+        run = paragraph.add_run()
+        run.text = text[pos:]
+        _style_run(run, size, color, bold)
+
+
+def _reading_title(card):
+    headline = str(card.get('title') or '').strip().rstrip('。')
+    if not headline:
+        headline = str(card.get('reason') or '方法与发现').strip().rstrip('。')
+    return headline
+
+
+def _method_title(method):
+    family = str(method.get('family') or '方法').strip() or '方法'
+    technique = str(method.get('technique') or '').strip().rstrip('。')
+    return f'{family} · {technique}' if technique else family
 
 
 def _label_abstract_refs(text, b_refs):
@@ -166,11 +249,13 @@ class DDeck:
     # ---------- primitives ----------
     def text(self, slide, value, x, y, w, h, size=FS_BODY, color=BODY, bold=False,
              align=PP_ALIGN.LEFT, valign=MSO_ANCHOR.TOP, margin=0, line=1.12,
-             label_refs=True):
+             label_refs=True, lines_override=None, shrink=False, shrink_min=13.5):
         raw = str(value or '')
         if label_refs and self.b_refs:
             raw = _label_abstract_refs(raw, self.b_refs)
-        value = _fit_text(raw, w, h, size, line)
+        if shrink:
+            size = _shrink_size(raw, w, h, size, shrink_min, line, lines_override)
+        value = _fit_text(raw, w, h, size, line, lines_override)
         box = slide.shapes.add_textbox(X(x), X(y), X(w), X(h))
         tf = box.text_frame
         tf.clear()
@@ -182,12 +267,7 @@ class DDeck:
             p.alignment = align
             p.line_spacing = line
             p.space_after = Pt(3)
-            r = p.add_run()
-            r.text = item
-            r.font.name = FONT
-            r.font.size = Pt(size)
-            r.font.bold = bold
-            r.font.color.rgb = C(color)
+            _add_runs(p, item, size, color, bold, cite_marks=label_refs)
         return box
 
     def shape(self, slide, x, y, w, h, fill=WHITE, stroke=LINE, radius=True, width=0.8):
@@ -213,16 +293,32 @@ class DDeck:
         self.records.append((n, title, section, kind))
         if n > 2:
             self.text(slide, section, 72, 24, 1060, 34, FS_KICKER, MUTED, label_refs=False)
-            self.text(slide, title, 72, 66, 1136, 66, FS_TITLE, INK, True, label_refs=False)
+            title_size = _title_size(title)
+            self.text(slide, title, 72, 66, 1136, 66, title_size, INK, True, label_refs=False,
+                      lines_override=2 if title_size <= 20 else 1)
             self.shape(slide, 72, 137, 52, 4, PRIM, PRIM, False)
             self.shape(slide, 138, 139, 1070, 1, LINE, LINE, False)
             self.footer(slide, n)
         return slide
 
-    def card(self, slide, title, body, x, y, w, h, dark=False, size=FS_BODY):
-        self.shape(slide, x, y, w, h, DEEP if dark else TINT, DEEP if dark else LINE)
+    def card(self, slide, title, body, x, y, w, h, dark=False, size=FS_BODY, max_bottom=None):
+        body_w = w - 40
+        fitted_raw = str(body or '')
+        if self.b_refs:
+            fitted_raw = _label_abstract_refs(fitted_raw, self.b_refs)
+        bottom = max_bottom if max_bottom and max_bottom > y + h else y + h
+        max_body_h = bottom - (y + 62) - 12
+        body_h = h - 74
+        body_size = size
+        while body_h < max_body_h and not _text_fits(fitted_raw, body_w, body_h, body_size):
+            body_h = min(max_body_h, body_h + 16)
+        if not _text_fits(fitted_raw, body_w, body_h, body_size):
+            body_size = _shrink_size(fitted_raw, body_w, body_h, body_size)
+        card_h = max(h, body_h + 74)
+        self.shape(slide, x, y, w, card_h, DEEP if dark else TINT, DEEP if dark else LINE)
         self.text(slide, title, x + 20, y + 14, w - 40, 40, FS_CARD, WHITE if dark else INK, True)
-        self.text(slide, body, x + 20, y + 62, w - 40, h - 74, size, 'D9E8E1' if dark else BODY)
+        self.text(slide, str(body or ''), x + 20, y + 62, w - 40, card_h - 74, body_size,
+                  'D9E8E1' if dark else BODY)
 
     def flow(self, slide, items, x, y, w, h, font_size=FS_BODY, arrow='→'):
         gap, aw = 16, 24
@@ -231,7 +327,7 @@ class DDeck:
             bx = x + i * (bw + gap + aw)
             self.shape(slide, bx, y, bw, h, TINT if i % 2 == 0 else TINT2, LINE)
             self.text(slide, item, bx + 8, y + 8, bw - 16, h - 16, font_size, INK, True,
-                      PP_ALIGN.CENTER, MSO_ANCHOR.MIDDLE, line=1.05)
+                      PP_ALIGN.CENTER, MSO_ANCHOR.MIDDLE, line=1.05, shrink=True)
             if i < len(items) - 1:
                 self.text(slide, arrow, bx + bw + 2, y + h / 2 - 20, aw + gap - 4, 40, FS_BODY, PRIM,
                           True, PP_ALIGN.CENTER)
@@ -258,7 +354,7 @@ class DDeck:
         self.shape(slide, x0 + pad, y0 + 10, chip_w, 20, DEEP, DEEP)
         self.text(slide, '非原文图', x0 + pad, y0 + 10, chip_w, 20, FS_META, WHITE, True,
                   PP_ALIGN.CENTER, MSO_ANCHOR.MIDDLE, label_refs=False)
-        self.text(slide, f'[{ref}] 概念示意 · 研究链路', x0 + pad + chip_w + 10, y0 + 8,
+        self.text(slide, '概念示意 · 研究链路', x0 + pad + chip_w + 10, y0 + 8,
                   w0 - chip_w - 3 * pad, 24, FS_BODY, INK, True, label_refs=False)
         nodes = [
             ('01', '研究问题', card.get('research_question')),
@@ -286,8 +382,9 @@ class DDeck:
                           True, PP_ALIGN.CENTER, MSO_ANCHOR.MIDDLE, label_refs=False)
                 self.text(slide, label, x0 + pad + 40, ny + 4, area_w - 54, 18, FS_META,
                           accents[index], True, label_refs=False)
-                self.text(slide, _clip(str(value or '见精读表'), 44), x0 + pad + 40, ny + 22,
-                          area_w - 54, node_h - 26, FS_META, BODY, label_refs=False)
+                self.text(slide, str(value or '见精读表'), x0 + pad + 40, ny + 22,
+                          area_w - 54, node_h - 26, FS_META, BODY, label_refs=False,
+                          shrink=True, shrink_min=10.0)
                 if index < 3:
                     arrow = slide.shapes.add_shape(MSO_SHAPE.DOWN_ARROW, X(x0 + w0 / 2 - 6),
                                                    X(ny + node_h + 1), X(12), X(gap - 2))
@@ -305,18 +402,20 @@ class DDeck:
                           PP_ALIGN.CENTER, MSO_ANCHOR.MIDDLE, label_refs=False)
                 self.text(slide, label, nx + 36, top + 12, node_w - 44, 20, FS_META,
                           accents[index], True, label_refs=False)
-                self.text(slide, _clip(str(value or '见精读表'), 40), nx + 10, top + 40,
-                          node_w - 20, area_h - 50, FS_META, BODY, label_refs=False)
+                self.text(slide, str(value or '见精读表'), nx + 10, top + 40,
+                          node_w - 20, area_h - 50, FS_META, BODY, label_refs=False,
+                          shrink=True, shrink_min=10.0)
                 if index < 3:
                     arrow = slide.shapes.add_shape(MSO_SHAPE.RIGHT_ARROW, X(nx + node_w + 3),
                                                    X(top + area_h / 2 - 6), X(gap - 8), X(12))
                     arrow.fill.solid(); arrow.fill.fore_color.rgb = C(PRIM); arrow.line.fill.background()
         self.shape(slide, x0 + pad, y0 + h0 - 26, area_w, 1, LINE, LINE, False)
-        self.text(slide,
-                  f'示意图依据：该篇摘要字段（非原文图）。原文图未取得：{_clip(reason, 34)} · OA：{_clip(oa_url or "未提供", 38)}',
-                  x0 + pad, y0 + h0 - 22, area_w, 18, FS_META, MUTED, label_refs=False)
+        self.text(slide, '示意图依据：该篇摘要字段绘制（非原文图），证据为摘要原句', 
+                  x0 + pad, y0 + h0 - 22, area_w, 18, FS_META, MUTED, label_refs=False,
+                  shrink=True, shrink_min=10.5)
 
-    def table(self, slide, rows, x, y, w, h, widths=None, font=FS_TABLE, header=True):
+    def table(self, slide, rows, x, y, w, h, widths=None, font=FS_TABLE, header=True,
+              cite_marks=True):
         nr, nc = len(rows), len(rows[0])
         tbl = slide.shapes.add_table(nr, nc, X(x), X(y), X(w), X(h)).table
         if widths:
@@ -336,15 +435,18 @@ class DDeck:
                 tf.word_wrap = True
                 p = tf.paragraphs[0]
                 p.line_spacing = 1.0
-                run = p.add_run()
                 cell_text = str(rows[r][c])
                 if self.b_refs:
                     cell_text = _label_abstract_refs(cell_text, self.b_refs)
-                run.text = _fit_text(cell_text, col_widths[c], row_height, font, 1.0)
-                run.font.name = FONT
-                run.font.size = Pt(font)
-                run.font.bold = bool(header and r == 0) or c == 0
-                run.font.color.rgb = C(WHITE if header and r == 0 else (INK if c == 0 else BODY))
+                cell_size = font
+                while cell_size > 10.0 and not _text_fits(
+                        cell_text, col_widths[c], row_height, cell_size, 1.0):
+                    cell_size -= 0.5
+                _add_runs(p, _fit_text(cell_text, col_widths[c], row_height, cell_size, 1.0),
+                          cell_size,
+                          WHITE if header and r == 0 else (INK if c == 0 else BODY),
+                          bool(header and r == 0) or c == 0,
+                          cite_marks=cite_marks)
         return tbl
 
     def chart_line(self, slide, groups, x, y, w, h):
@@ -477,8 +579,10 @@ class DDeck:
             self.text(slide, label, 156, y + 2, 700, 36, FS_BODY, INK)
             self.text(slide, pages, 1000, y + 4, 170, 32, FS_META, MUTED, False, PP_ALIGN.RIGHT)
             self.shape(slide, 82, y + 50, 1088, 1, LINE, LINE, False)
-        self.text(slide, f'不单设第七部分；优先方向与下一步建议纳入第八部分。参考文献：P{ranges["refs"]}',
+        self.text(slide, '不单设第七部分；优先方向与下一步建议纳入第八部分。',
                   82, 604, 1080, 34, FS_BODY, PRIM, True)
+        self.text(slide, f'参考文献见 {ranges["refs"]}',
+                  82, 642, 1080, 30, FS_META, MUTED)
         return slide
 
     def background(self):
@@ -581,27 +685,25 @@ class DDeck:
         rows = self.components.get('progress') or []
         for i, row in enumerate(rows, 1):
             title = str(row.get('direction') or '研究方向')
-            slide = self.page(title, f'03 国内外研究进展 · 方向{"一二三四五六七"[min(i, 7) - 1]}', ('steps', 'asym', 'stacked')[(i - 1) % 3])
+            slide = self.page(title, '03 国内外研究进展', ('steps', 'asym', 'stacked')[(i - 1) % 3])
             refs = ''.join(f'[{r}]' for r in row.get('refs') or [])
+            self.flow(slide, [
+                '方向\n' + str(row.get('direction') or ''),
+                '证据\n' + (refs or '摘要证据'),
+                '判读\n见下（分析）',
+            ], 82, 180, 1116, 150, font_size=FS_BODY)
+            self.card(slide, '主要进展（据摘要）', str(row.get('summary') or ''),
+                      82, 372, 548, 210, max_bottom=640)
             if i % 2:
-                self.flow(slide, [
-                    '方向\n' + str(row.get('direction') or ''),
-                    '证据\n' + (refs or '摘要证据'),
-                    '判读\n见下（分析）',
-                ], 82, 180, 1116, 150, font_size=FS_BODY)
-                self.card(slide, '主要进展（据摘要）', _lead_sentence(row.get('summary'), 80), 82, 372, 548, 210)
                 self.card(slide, '对团队的含义（分析）',
+                          f'与团队方向「{str(getattr(self.task, "direction", "") or "本研究")}」直接相关；'
                           '证据强度与缺口见方法页与精读页（分析）。',
-                          654, 372, 544, 210, True)
+                          654, 372, 544, 210, True, max_bottom=640)
             else:
-                self.card(slide, '方向与主要进展', _lead_sentence(row.get('summary'), 80), 82, 166, 548, 300)
-                self.card(slide, '代表作与边界', f'代表作 {refs or "见精读页"}（据摘要）\n'
+                self.card(slide, '代表作与边界（据摘要）',
+                          f'代表作 {refs or "见精读页"}（据摘要）\n'
                           '跨研究外推与数据可得性构成主要边界（分析）。',
-                          654, 166, 544, 300, True)
-                self.table(slide, [['字段', '内容'],
-                                   ['研究方向', str(row.get('direction') or '')],
-                                   ['证据编号', refs or '—']],
-                           82, 496, 1116, 150, widths=[220, 896])
+                          654, 372, 544, 210, True, max_bottom=640)
             self.manifest.append({'page': len(self.records), 'kind': 'diagram', 'name': f'方向{i}进展',
                                   'degraded': False, 'reason': ''})
 
@@ -616,31 +718,32 @@ class DDeck:
         self.flow(slide, ['方法族\n' + str(f) for f in families], 82, 174, 1116, 142, font_size=FS_BODY)
         self.card(slide, '路线总览（分析）',
                   f'共 {len(methods)} 类方法；按“数据获取—建模—验证”分层组合，避免单点替代。',
-                  82, 354, 548, 206)
+                  82, 354, 548, 206, max_bottom=640)
         self.card(slide, '比较口径', '以数据、技术、优势与局限四列对照；引用编号与正文一致（分析）。',
-                  654, 354, 544, 206, True)
+                  654, 354, 544, 206, True, max_bottom=640)
         self.manifest.append({'page': len(self.records), 'kind': 'diagram', 'name': '方法路线总览',
                               'degraded': False, 'reason': ''})
         for i, m in enumerate(methods, 1):
-            title = str(m.get('family') or '方法')
-            slide = self.page(title, f'04 核心方法与技术路线 · 方法{"①②③④⑤⑥"[min(i, 6) - 1]}',
+            title = _method_title(m)
+            slide = self.page(title, '04 核心方法与技术路线',
                               ('steps', 'stacked', 'asym')[(i - 1) % 3])
             refs = ''.join(f'[{r}]' for r in m.get('refs') or [])
             self.flow(slide, [
                 '技术\n' + str(m.get('technique') or ''),
                 '证据\n' + (refs or '摘要证据'),
-                '适用\n见下（分析）',
+                '方法族\n' + str(m.get('family') or ''),
             ], 82, 174, 1116, 142, font_size=FS_BODY)
-            self.card(slide, '优势（据摘要）', _lead_sentence(m.get('strength'), 72), 82, 354, 548, 206)
-            self.card(slide, '局限与适用边界', '（据摘要＋分析）' + _lead_sentence(m.get('limitation'), 64),
-                      654, 354, 544, 206, True, size=18)
+            self.card(slide, '优势（据摘要）', str(m.get('strength') or ''), 82, 354, 548, 206,
+                      max_bottom=640)
+            self.card(slide, '局限与适用边界', '（据摘要＋分析）' + str(m.get('limitation') or ''),
+                      654, 354, 544, 206, True, size=18, max_bottom=640)
             self.manifest.append({'page': len(self.records), 'kind': 'diagram', 'name': f'方法{i}路线',
                                   'degraded': False, 'reason': ''})
         slide = self.page('方法对比显示组合建模优于单点替代', '04 核心方法与技术路线 · 对比表', 'table')
         rows = [['方法族', '技术', '优势', '局限', '文献']]
         for m in methods[:5]:
             rows.append([str(m.get('family') or ''), str(m.get('technique') or ''),
-                         str(m.get('strength') or ''), str(m.get('limitation') or ''),
+                         _lead_sentence(m.get('strength'), 44), _lead_sentence(m.get('limitation'), 44),
                          ''.join(f'[{r}]' for r in m.get('refs') or '') or '—'])
         self.table(slide, rows, 60, 166, 1160, 470, widths=[150, 210, 300, 300, 100], font=14)
         self.manifest.append({'page': len(self.records), 'kind': 'diagram', 'name': '方法对比表',
@@ -650,12 +753,12 @@ class DDeck:
         cards = self.components.get('reading_cards') or []
         for i, card in enumerate(cards, 1):
             ref = int(card.get('ref') or 0)
-            title = f"[{ref}] {str(card.get('reason') or '方法与发现')}"
-            has_asset = bool(self.ref_assets(ref))
+            title = _reading_title(card)
+            assets = self.ref_assets(ref)
+            has_asset = bool(assets)
             layout = ('figure', 'stacked', 'two_cards')[(i - 1) % 3] if has_asset else ('two_cards', 'stacked', 'asym')[(i - 1) % 3]
-            slide = self.page(title, f'05 代表作精读 · [{ref}]', layout)
+            slide = self.page(title, '05 代表作精读', layout)
             fields = [
-                ('题目', str(card.get('title') or '')),
                 ('研究问题', str(card.get('research_question') or '')),
                 ('数据', str(card.get('data') or '')),
                 ('方法', str(card.get('method') or '')),
@@ -664,10 +767,9 @@ class DDeck:
                 ('团队启发', str(card.get('team_relevance') or '')),
                 ('选篇理由', str(card.get('reason') or '')),
                 ('阅读深度', card.get('reading_depth') or '仅摘要'),
-                ('证据', f'[{ref}]'),
             ]
-            rows = [[fields[k][0], fields[k][1], fields[k + 1][0], fields[k + 1][1]] for k in range(0, 10, 2)]
-            assets = self.ref_assets(ref)
+            rows = [[fields[k][0], fields[k][1], fields[k + 1][0], fields[k + 1][1]]
+                    for k in range(0, len(fields), 2)]
             stacked = layout == 'stacked'
             if stacked:
                 self.table(slide, rows, 72, 160, 1136, 252, widths=[110, 458, 110, 458], font=FS_META)
@@ -685,7 +787,7 @@ class DDeck:
                     fig_label = 'Fig.' + fig_label[3:].lstrip('. ')
                 else:
                     fig_label = 'Fig.' + (fig_label or '（编号未确认）')
-                caption = f'[{ref}] {fig_label}，原文 p{asset.original_page}，{asset.version}'
+                caption = f'{fig_label}，原文 p{asset.original_page}，{asset.version} · 证据：摘要原句'
                 self.picture(slide, asset.path, *img_box, caption)
                 self.used.add(str(asset.path))
                 try:
@@ -722,7 +824,7 @@ class DDeck:
             ('理论', (reading[-1].get('limitations') if reading else ''), f'[{reading[-1].get("ref") if reading else "—"}]'),
         ]
         for angle, text, basis in picks:
-            rows.append([angle, _lead_sentence(text or '池内证据未覆盖，需人工核对。', 48), basis])
+            rows.append([angle, _lead_sentence(text or '池内证据未覆盖，需人工核对。', 64), basis])
         self.table(slide, rows, 60, 166, 1160, 440, widths=[110, 880, 170])
         self.text(slide, '说明：不足项均来自原文/分析字段，未新增文献外事实。',
                   72, 626, 1080, 26, FS_META, MUTED)
@@ -744,25 +846,25 @@ class DDeck:
                   '方法组合、可解释性与人机协同更可能形成突破（分析）。',
                   82, 372, 548, 210)
         self.card(slide, '对优先方向的含义（分析）',
-                  _lead_sentence((ranking[0].get('reason') if ranking else '优先方向待补充。'), 72),
-                  654, 372, 544, 210, True)
+                  str((ranking[0].get('reason') if ranking else '优先方向待补充。')),
+                  654, 372, 544, 210, True, max_bottom=640)
         self.manifest.append({'page': len(self.records), 'kind': 'diagram', 'name': '不足→潜在突破路径',
                               'degraded': False, 'reason': ''})
 
     def summary_page(self):
         reading = self.components.get('reading_cards') or []
         ranking = self.components.get('ranking') or []
-        findings = [_lead_sentence(c.get('findings'), 40) for c in reading[:3]] or ['精读发现待补充。']
+        findings = [str(c.get('findings') or '') for c in reading[:3]] or ['精读发现待补充。']
         slide = self.page('三项发现落到优先方向与下一步验证', '08 总结与讨论', 'summary')
         x = 82
         for i, finding in enumerate(findings):
-            self.card(slide, f'发现 {i + 1}', finding, x + i * 380, 166, 360, 210)
+            self.card(slide, f'发现 {i + 1}', finding, x + i * 380, 166, 360, 210, max_bottom=396)
         priority = ranking[0] if ranking else {}
-        self.card(slide, '优先方向 1', f'{str(priority.get("topic") or "")}\n理由：{_lead_sentence(priority.get("reason"), 56)}',
-                  x, 404, 548, 200, True, size=18)
+        self.card(slide, '优先方向 1', f'{str(priority.get("topic") or "")}\n理由：{str(priority.get("reason") or "")}',
+                  x, 404, 548, 200, True, size=18, max_bottom=606)
         second = ranking[1] if len(ranking) > 1 else {}
-        self.card(slide, '优先方向 2', f'{str(second.get("topic") or "")}\n风险：{_lead_sentence(second.get("risk"), 48)}',
-                  x + 572, 404, 548, 200, size=18)
+        self.card(slide, '优先方向 2', f'{str(second.get("topic") or "")}\n风险：{str(second.get("risk") or "")}',
+                  x + 572, 404, 548, 200, size=18, max_bottom=606)
         self.text(slide, '下一步：按讨论问题拆解验证任务（分析）。',
                   82, 616, 1080, 30, FS_BODY, PRIM, True)
         self.summary_pages = [len(self.records), len(self.records) + 1]
@@ -776,7 +878,7 @@ class DDeck:
             y = 176 + (i - 1) * 82
             self.shape(slide, 82, y, 44, 44, PRIM, PRIM)
             self.text(slide, str(i), 82, y + 4, 44, 36, FS_BODY, WHITE, True, PP_ALIGN.CENTER)
-            self.text(slide, _lead_sentence(question, 54), 148, y + 2, 1040, 60, FS_BODY, INK)
+            self.text(slide, str(question), 148, y + 2, 1040, 60, FS_BODY, INK, shrink=True)
             self.shape(slide, 82, y + 66, 1088, 1, LINE, LINE, False)
         self.manifest.append({'page': len(self.records), 'kind': 'diagram', 'name': '团队讨论问题',
                               'degraded': False, 'reason': ''})
@@ -821,16 +923,19 @@ class DDeck:
     def reference_pages(self):
         entries = self._reference_entries()
         per_page = 6
-        pages = math.ceil(len(entries) / per_page)
+        pages = max(1, math.ceil(len(entries) / per_page))
         for page_index in range(0, len(entries), per_page):
             chunk = entries[page_index: page_index + per_page]
-            slide = self.page(f'参考文献（{page_index // per_page + 1}/{pages}）：编号与正文引用一致',
-                              '参考文献', 'references')
-            half = math.ceil(len(chunk) / 2)
-            for column, items in enumerate((chunk[:half], chunk[half:])):
-                x = 72 + column * 580
-                for i, entry in enumerate(items):
-                    self.text(slide, entry, x, 166 + i * 96, 540, 92, FS_REF, BODY, line=1.15, label_refs=False)
+            slide = self.page('参考文献', f'参考文献 · {page_index // per_page + 1}/{pages}', 'references')
+            rows = []
+            for entry in chunk:
+                ref = self._entry_ref(entry)
+                body = re.sub(r'^\s*\[\d+\]\s*', '', str(entry)).strip() or str(entry)
+                rows.append([f'[{ref}]' if ref else '—', body])
+            self.table(slide, rows, 60, 166, 1160, 470, widths=[110, 1050], font=13.5,
+                       header=False, cite_marks=False)
+            self.manifest.append({'page': len(self.records), 'kind': 'diagram', 'name': '参考文献表',
+                                  'degraded': False, 'reason': ''})
 
     def write(self):
         total, plan = self.plan()

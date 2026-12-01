@@ -1008,7 +1008,7 @@ class DeliveryService:
         shutil.copyfile(SCRIPT_ROOT / 'verify_delivery.py', verifier_copy)
         command = [sys.executable, str(verifier_copy), body_path.name]
         if report_name == 'verify_report_ppt.txt':
-            command.append('2000-4000')
+            command.append('2000-5000')
         else:
             command.append(WORD_RANGES.get(task.mode, '1500-2500'))
             if task.mode in {'A', 'A_DIALOGUE', 'B', 'C1', 'C2', 'D'}:

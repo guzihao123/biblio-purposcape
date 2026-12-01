@@ -215,10 +215,12 @@ COMPONENT_SCHEMAS = {
         '中文化硬性要求：所有面向页面的展示字段必须用简体中文概括；论文题目与数据集专名可保留英文，'
         '英文术语在中文后用括号注明（如：多智能体协同（multi-agent））。'
         'progress 与 method_comparison 每行必须给出实际引用编号 refs（来自论文池，不得留空或编造）；'
-        'method_comparison 的 technique≤24 字、strength≤24 字、limitation≤24 字、data≤30 字，均为中文短句，禁止整句摘抄英文摘要；'
+        'method_comparison 的 technique≤24 字；strength 与 limitation 各写 2–3 句中文（约 50–90 字），'
+        '须说明机制、适用条件或数据要求；data≤40 字；均用中文概括，禁止整句摘抄英文摘要；'
         'reading_cards 的 research_question/data/method/findings/limitations/team_relevance/reason 各≤40 字中文短句；'
         'PPT 单页文本预算：progress.direction≤18 字、reading_cards.title≤45 字、ranking.topic≤26 字、'
-        '表格单元格每格≤30 字、页面结论式标题≤28 字；超出会被截断，不得把长段摘要直接塞进页面字段；'
+        '方法对比表的 strength/limitation 每格≤44 字，其余表格单元格每格≤30 字、页面结论式标题≤28 字；'
+        '超出会被截断，不得把长段摘要直接塞进页面字段；'
         'progress.summary≤80 字中文；ranking.reason≤80 字、risk≤40 字中文；discussion_questions 用中文。'
     ),
     'E': (
