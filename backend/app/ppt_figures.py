@@ -21,7 +21,7 @@ import sys
 import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
@@ -1060,6 +1060,31 @@ def prepare_d_figures(
             "pdf_backend": "",
             "failures": [],
         }
+        cached_manifest = figure_dir / f'ref{ref}_assets.json'
+        if cached_manifest.is_file():
+            try:
+                entries = json.loads(cached_manifest.read_text(encoding='utf-8'))
+                cached_assets = []
+                for entry in entries:
+                    raw_path = Path(str(entry.get('path') or ''))
+                    if not raw_path.is_absolute():
+                        raw_path = output_dir / raw_path
+                    if not raw_path.is_file():
+                        cached_assets = []
+                        break
+                    record = dict(entry)
+                    record['path'] = raw_path
+                    cached_assets.append(FigureAsset(**record))
+                if cached_assets:
+                    attempt['status'] = f'复用预检已裁切原图 {len(cached_assets)} 张'
+                    attempt['acquisition'] = '预检缓存（交付阶段无需二次联网）'
+                    attempt['version'] = cached_assets[0].version
+                    attempt['source_url'] = cached_assets[0].source_url
+                    bundle.assets.extend(cached_assets)
+                    bundle.attempts.append(attempt)
+                    continue
+            except (OSError, ValueError, TypeError):
+                pass
         if not paper:
             attempt["failures"].append("papers.json 中没有该 ref，无法定位")
             bundle.attempts.append(attempt)

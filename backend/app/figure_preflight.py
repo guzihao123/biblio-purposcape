@@ -70,6 +70,25 @@ def _probe_one(paper, output_dir, timeout):
     except Exception as error:
         return FigureProbe(ref, 0, '异常', failures=(f'{type(error).__name__}: {error}'[:200],))
     assets = list(bundle.assets or [])
+    if assets:
+        figure_dir = Path(output_dir) / 'figures'
+        figure_dir.mkdir(parents=True, exist_ok=True)
+        records = []
+        for asset in assets:
+            asset_path = getattr(asset, 'path', None)
+            if asset_path is None:
+                continue
+            try:
+                record = asdict(asset)
+            except TypeError:
+                record = dict(getattr(asset, '__dict__', {}))
+            record['path'] = str(Path(asset_path).resolve())
+            records.append(record)
+        if records:
+            (figure_dir / f'ref{ref}_assets.json').write_text(
+                json.dumps(records, ensure_ascii=False, indent=2),
+                encoding='utf-8',
+            )
     attempt = next(
         (item for item in (bundle.attempts or []) if int(item.get('ref_no') or 0) == ref),
         {},
