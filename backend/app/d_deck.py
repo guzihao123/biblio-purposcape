@@ -343,7 +343,8 @@ class DDeck:
             slide.shapes.add_picture(str(path), X(x + (w - pw) / 2), X(y + 8 + (h - 46 - ph) / 2),
                                      X(pw), X(ph))
         if caption:
-            self.text(slide, caption, x + 12, y + h - 30, w - 24, 24, FS_META, MUTED)
+            self.text(slide, caption, x + 12, y + h - 30, w - 24, 24, FS_META, MUTED,
+                      shrink=True, shrink_min=10.5)
 
     def schematic(self, slide, ref, card, box, reason, oa_url):
         """无原文图时的概念示意：研究问题→方法→发现→局限 四步链路。"""

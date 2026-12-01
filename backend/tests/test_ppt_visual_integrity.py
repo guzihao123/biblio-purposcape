@@ -123,6 +123,29 @@ def test_citations_render_as_superscript_markers(d_delivery):
     assert count >= 3
 
 
+def test_figure_caption_shrinks_without_ellipsis(tmp_path):
+    from PIL import Image
+    from pptx import Presentation
+
+    from app.d_deck import DDeck
+
+    image_path = tmp_path / 'fig.png'
+    Image.new('RGB', (12, 12), 'white').save(image_path)
+
+    deck = object.__new__(DDeck)
+    deck.b_refs = set()
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+
+    caption = 'Fig.1，原文 p【待核实】，正式版 · 证据：摘要原句'
+    deck.picture(slide, image_path, 716, 166, 492, 452, caption)
+
+    texts = [shape.text_frame.text for shape in slide.shapes if shape.has_text_frame]
+    caption_text = next((text for text in texts if '证据' in text), '')
+    assert caption_text == caption
+    assert '…' not in caption_text
+
+
 def test_d_deck_contains_no_ellipsis(d_delivery):
     deck = next(path for path in d_delivery.artifacts.values() if path.name.endswith('组会汇报.pptx'))
     clipped = []
