@@ -40,7 +40,7 @@ class ChatModel:
         self.thinking = thinking
         self.profile = get_model_profile(self.model, thinking)
         self.request_timeout = request_timeout if request_timeout is not None else (600 if thinking else 90)
-        self.attempts = 1 if self.thinking else (1 if self.request_timeout >= 300 else 4)
+        self.attempts = 2 if (self.thinking or self.request_timeout >= 300) else 4
         if client is not None:
             self._client = client
             return
@@ -123,7 +123,7 @@ class ChatModel:
         response = retry_call(
             lambda: self._client.chat.completions.create(**kwargs),
             attempts=self.attempts,
-            base_delay=1.0,
-            max_delay=8.0,
+            base_delay=3.0 if self.thinking else 1.0,
+            max_delay=15.0 if self.thinking else 8.0,
         )
         return self._parse_json(response)
