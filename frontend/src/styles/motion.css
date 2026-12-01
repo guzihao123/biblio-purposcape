@@ -241,3 +241,19 @@
   0% { opacity: 0; }
   8%, 100% { opacity: 1; }
 }
+
+@keyframes stepSwap {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.step-swap { animation: stepSwap .32s var(--motion-ease-enter) both; }
+
+@media (prefers-reduced-motion: reduce) {
+  .page-transition,
+  .step-swap,
+  .full-power-option,
+  .dashboard-loading__spinner {
+    animation: none !important;
+  }
+}

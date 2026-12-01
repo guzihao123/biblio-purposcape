@@ -46,6 +46,10 @@ it('moves from a real public-session response to keyboard-operable mode confirma
   render(<App />)
   await user.click(screen.getByRole('button', { name: '开始研究' }))
 
+  expect(await screen.findByRole('heading', { name: '从一句研究方向，开始一次可溯源的文献调研' })).toBeVisible()
+  expect(screen.queryByRole('heading', { name: '这次洞察用来做什么？' })).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: '开始新研究' }))
+
   expect(await screen.findByRole('heading', { name: '这次洞察用来做什么？' })).toBeVisible()
   const optionGroup = screen.getByRole('group', { name: '单选选项' })
   const optionLabels = [
@@ -150,6 +154,10 @@ it('recovers from a stale task URL after establishing a new session', async () =
 
   render(<App />)
   await user.click(screen.getByRole('button', { name: '开始研究' }))
+
+  expect(await screen.findByRole('heading', { name: '从一句研究方向，开始一次可溯源的文献调研' })).toBeVisible()
+  expect(screen.queryByRole('heading', { name: '这次洞察用来做什么？' })).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: '开始新研究' }))
 
   expect(await screen.findByRole('heading', { name: '这次洞察用来做什么？' })).toBeVisible()
   expect(window.location.pathname).toBe('/tasks/task-new')

@@ -16,6 +16,7 @@ export async function startResearch(page: Page) {
   await page.goto('/')
   await expect(page.getByRole('button', { name: '开始研究', exact: true })).toBeVisible()
   await page.getByRole('button', { name: '开始研究', exact: true }).click()
+  await page.getByRole('button', { name: '开始新研究', exact: true }).click()
   await expect(page.getByRole('heading', { name: '研究方向或核心问题', exact: true })).toBeVisible()
 }
 

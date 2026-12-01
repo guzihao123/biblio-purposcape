@@ -70,6 +70,8 @@ test('02 匿名 A 主流程、检索状态、继续否决、报告下载与历�
   await expectNoHorizontalOverflow(page, '匿名入口')
   await screenshot(page, '02-anonymous-entry')
   await page.getByRole('button', { name: '开始研究', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '从一句研究方向，开始一次可溯源的文献调研', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '开始新研究', exact: true }).click()
   await expect(page.getByRole('heading', { name: '研究方向或核心问题', exact: true })).toBeVisible()
 
   const qualityToggle = page.getByRole('button', { name: '性能模式', exact: true })
@@ -143,6 +145,8 @@ test('02 匿名 A 主流程、检索状态、继续否决、报告下载与历�
   await screenshot(page, '02-history')
   await historyItem.click()
   await expect(page.getByRole('heading', { name: '调研交付', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '返回首页', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '从一句研究方向，开始一次可溯源的文献调研', exact: true })).toBeVisible()
 })
 
 test('03 满血/轻量切换及结点、因素、方法、语义关系真实点击回溯', async ({ page }, testInfo) => {

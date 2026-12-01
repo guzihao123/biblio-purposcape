@@ -349,7 +349,7 @@ export function TaskWizard({ card, onSubmit, loadProjectThemes }: TaskWizardProp
   }
 
   return (
-    <PageTransition>
+    <PageTransition key={card.id} className="step-swap">
       <main className="full-power-site wizard-page">
         <div className="site-orbit site-orbit--one" aria-hidden="true" />
         <div className="site-orbit site-orbit--two" aria-hidden="true" />

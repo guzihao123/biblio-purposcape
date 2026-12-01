@@ -501,3 +501,66 @@
     border-top-color: #8fd5ff;
   }
 }
+
+.home-actions,
+.report-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-top: 26px;
+}
+
+.report-actions {
+  margin: 4px 0 22px;
+}
+
+.history-main {
+  display: block;
+  min-width: 0;
+}
+
+.dashboard-frame__body {
+  position: relative;
+}
+
+.dashboard-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: min(72vh, 820px);
+  margin-top: 14px;
+  border-radius: 12px;
+  background: #070b16;
+  color: #bfe0d6;
+  font-size: 14px;
+  letter-spacing: .08em;
+}
+
+.dashboard-loading--overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  margin-top: 14px;
+  background: rgba(7, 11, 22, .82);
+  pointer-events: none;
+}
+
+.dashboard-loading__spinner {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 2px solid rgba(99, 179, 255, .25);
+  border-top-color: #63b3ff;
+  animation: dashboardSpin .9s linear infinite;
+}
+
+@keyframes dashboardSpin {
+  to { transform: rotate(360deg); }
+}
+
+@media (max-width: 760px) {
+  .dashboard-loading {
+    min-height: 62vh;
+  }
+}

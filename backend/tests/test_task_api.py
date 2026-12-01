@@ -11,7 +11,7 @@ from sqlalchemy.pool import StaticPool
 from app.config import get_settings
 from app.db import get_db
 from app.main import app
-from app.models import Base, InviteSession, Task
+from app.models import Base, InviteSession, Task, TaskAnswer
 from app.skill_versions import SkillVersionService, load_base_config
 
 
@@ -176,6 +176,22 @@ def test_create_read_and_history_use_owner_and_pinned_version(client, db):
     assert history.status_code == 200
     assert [item['id'] for item in history.json()['tasks']] == [payload['id']]
     assert history.json()['tasks'][0]['session_id'] == session_id
+
+
+def test_history_includes_topic_mode_and_delivery_labels(client, db):
+    publish_base(db)
+    create_session(client)
+    task_id = client.post('/api/tasks', json={}).json()['id']
+    client.post(f'/api/tasks/{task_id}/answers/direction', json={'value': {'direction': '城市内涝对地下车库的影响'}})
+    client.post(f'/api/tasks/{task_id}/answers/mode', json={'value': {'mode': 'A'}})
+    db.add(TaskAnswer(task_id=task_id, card_id='delivery', value={'form': 'C'},
+                      result_state='done', next_card=None))
+    db.commit()
+
+    tasks = client.get('/api/tasks').json()['tasks']
+    assert tasks[0]['direction'] == '城市内涝对地下车库的影响'
+    assert tasks[0]['mode'] == 'A'
+    assert tasks[0]['delivery'] == 'C'
 
 
 def test_task_creation_requires_a_published_version(client):

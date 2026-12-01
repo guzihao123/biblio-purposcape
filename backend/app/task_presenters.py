@@ -234,15 +234,32 @@ def card_for(db, task, answers=None, candidate_event=None, version_content=None)
     return builders[card]()
 
 
+def _answer_value(db, task_id, card_id):
+    answer = db.query(TaskAnswer).filter_by(task_id=task_id, card_id=card_id).one_or_none()
+    value = answer.value if answer else {}
+    return value if isinstance(value, dict) else {}
+
+
+def _delivery_value(answers):
+    value = answers.get('delivery') or {}
+    if not isinstance(value, dict):
+        value = {'delivery': value}
+    return str(value.get('form') or value.get('delivery') or '') or None
+
+
 def task_payload(db, task):
     progress = task.progress
     direction_answer = db.query(TaskAnswer).filter_by(task_id=task.id, card_id='direction').one_or_none()
     direction = (direction_answer.value if direction_answer else {}).get('direction')
+    mode = str(_answer_value(db, task.id, 'mode').get('mode') or '') or None
+    delivery = _delivery_value({'delivery': _answer_value(db, task.id, 'delivery')})
     return {
         'id': task.id,
         'session_id': task.session_id,
         'skill_version_id': task.skill_version_id,
         'direction': direction,
+        'mode': mode,
+        'delivery': delivery,
         'state': task.state,
         'next_card': task.next_card,
         'card': card_for(db, task),
@@ -267,6 +284,11 @@ def remote_task_payload(db, task, candidate_event=None, version_content=None):
     else:
         direction_value = None
     progress = task.get('progress') or {}
+    mode_value = answers.get('mode') or {}
+    if not isinstance(mode_value, dict):
+        mode_value = {'mode': mode_value}
+    mode = str(mode_value.get('mode') or '') or None
+    delivery = _delivery_value(answers)
     surrogate = SimpleNamespace(
         id=task['id'],
         next_card=task.get('next_card'),
@@ -280,6 +302,8 @@ def remote_task_payload(db, task, candidate_event=None, version_content=None):
         'session_id': task['session_id'],
         'skill_version_id': task.get('skill_version_id'),
         'direction': direction_value,
+        'mode': mode,
+        'delivery': delivery,
         'state': task['state'],
         'next_card': task.get('next_card'),
         'card': card_for(db, surrogate, answers=answers, candidate_event=candidate_event, version_content=version_content),

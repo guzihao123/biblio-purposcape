@@ -19,8 +19,17 @@ describe('HistoryPage', () => {
     const onOpen = vi.fn()
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(responseWith(200, {
       tasks: [
-        { id: 'task-a', state: 'done', next_card: null, created_at: '2026-11-24T00:00:00Z', direction: '城市内涝' },
+        {
+          id: 'task-a',
+          state: 'done',
+          next_card: null,
+          created_at: '2026-11-24T00:00:00Z',
+          direction: '城市内涝',
+          mode: 'B',
+          delivery: 'A',
+        },
         { id: 'task-b', state: 'searching', next_card: null, created_at: '2026-11-23T00:00:00Z', direction: '肝癌免疫' },
+        { id: 'task-c', state: 'collecting_direction', next_card: 'direction', created_at: '2026-11-22T00:00:00Z' },
       ],
     })))
 
@@ -28,6 +37,9 @@ describe('HistoryPage', () => {
     await user.click(await screen.findByRole('button', { name: /城市内涝/ }))
     expect(onOpen).toHaveBeenCalledWith('task-a')
     expect(screen.getByText(/肝癌免疫/)).toBeVisible()
+    expect(screen.getByText(/B 标书依据 · 正式调研报告/)).toBeVisible()
+    expect(screen.getByText('未填写方向的研究')).toBeVisible()
+    expect(screen.getByText('待确认方向')).toBeVisible()
   })
 })
 

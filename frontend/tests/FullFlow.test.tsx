@@ -126,6 +126,7 @@ describe('complete web flow', () => {
 
     render(<App />)
     await user.click(screen.getByRole('button', { name: '开始研究' }))
+    await user.click(screen.getByRole('button', { name: '开始新研究' }))
     await user.type(await screen.findByRole('textbox', { name: '研究方向或核心问题' }), '城市内涝韧性')
     await user.click(screen.getByRole('button', { name: '确认选择' }))
 
@@ -179,6 +180,7 @@ describe('complete web flow', () => {
 
     render(<App />)
     await user.click(screen.getByRole('button', { name: '开始研究' }))
+    await user.click(screen.getByRole('button', { name: '开始新研究' }))
     expect(await screen.findByText(/不限年限共 50 篇/)).toBeVisible()
     expect(screen.getByTitle('满血版文献图谱')).toHaveAttribute('src', '/signed/desktop')
 

@@ -3,6 +3,7 @@ import { useCallback, useEffect } from 'react'
 import { answerTask, getProjectThemeCandidates, getTask } from '../api'
 import type { TaskView } from '../api'
 import { MotionSteps } from '../components/MotionSteps'
+import { PageTransition } from '../components/PageTransition'
 import { TaskWizard } from '../components/TaskWizard'
 import type { TaskAnswer } from '../components/TaskWizard'
 import { DashboardPage } from './DashboardPage'
@@ -11,11 +12,12 @@ import { ReportPage } from './ReportPage'
 interface TaskPageProps {
   task: TaskView
   onTask: (task: TaskView) => void
+  onHome?: () => void
 }
 
 const activeStates = new Set(['searching', 'generating', 'verifying'])
 
-export function TaskPage({ task, onTask }: TaskPageProps) {
+export function TaskPage({ task, onTask, onHome }: TaskPageProps) {
   useEffect(() => {
     if (!activeStates.has(task.state)) return
     const timer = window.setInterval(() => {
@@ -34,7 +36,7 @@ export function TaskPage({ task, onTask }: TaskPageProps) {
     [task.id],
   )
 
-  if (task.state === 'done') return <ReportPage taskId={task.id} />
+  if (task.state === 'done') return <ReportPage taskId={task.id} onHome={onHome} />
   if (task.state === 'dashboard_ready' || task.state === 'adjusting') {
     return <DashboardPage task={task} onTask={onTask} />
   }
@@ -46,6 +48,7 @@ export function TaskPage({ task, onTask }: TaskPageProps) {
       : 0
     const stageLabel = progress?.stage ?? task.state
     return (
+      <PageTransition>
       <main className="full-power-site content-page">
         <section className="content-shell narrow-shell">
           <p className="site-eyebrow">任务正在执行</p>
@@ -76,15 +79,18 @@ export function TaskPage({ task, onTask }: TaskPageProps) {
           </p>
         </section>
       </main>
+      </PageTransition>
     )
   }
   if (task.state === 'error') {
     return (
+      <PageTransition>
       <main className="full-power-site content-page">
         <p role="alert" className="app-message app-message--error">
           {task.progress?.message || '任务执行失败，请稍后重试。'}
         </p>
       </main>
+      </PageTransition>
     )
   }
   if (task.card) return (

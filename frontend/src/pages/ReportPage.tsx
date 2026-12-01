@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 
 import { artifactUrl, getReport } from '../api'
 import type { ReportPayload } from '../api'
+import { PageTransition } from '../components/PageTransition'
 import { ReportText } from '../components/ReportText'
 
 const downloadLabels: Record<string, string> = {
@@ -19,7 +20,7 @@ const downloadLabels: Record<string, string> = {
   'conformance.md': '查看需求对账',
 }
 
-export function ReportPage({ taskId }: { taskId: string }) {
+export function ReportPage({ taskId, onHome }: { taskId: string; onHome?: () => void }) {
   const [report, setReport] = useState<ReportPayload | null>(null)
   const [error, setError] = useState(false)
 
@@ -45,6 +46,7 @@ export function ReportPage({ taskId }: { taskId: string }) {
   }
 
   return (
+    <PageTransition>
     <main className="full-power-site content-page">
       <article className="content-shell report-shell">
         <header className="page-heading">
@@ -52,6 +54,13 @@ export function ReportPage({ taskId }: { taskId: string }) {
           <h1>调研交付</h1>
           <p>正文与参考文献保持相同引用编号，下载文件中含复核说明。</p>
         </header>
+        {onHome && (
+          <div className="report-actions">
+            <button type="button" className="full-power-button" onClick={onHome}>
+              返回首页
+            </button>
+          </div>
+        )}
         {report.missing && report.missing.length > 0 && (
           <section className="full-power-card report-section">
             <p role="alert" className="app-message app-message--error">
@@ -99,5 +108,6 @@ export function ReportPage({ taskId }: { taskId: string }) {
         </nav>
       </article>
     </main>
+    </PageTransition>
   )
 }

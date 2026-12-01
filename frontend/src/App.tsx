@@ -10,7 +10,11 @@ import type { TaskView } from './api'
 import { InvitePage } from './pages/InvitePage'
 import { TaskPage } from './pages/TaskPage'
 import { HistoryPage } from './pages/HistoryPage'
+import { HomePage } from './pages/HomePage'
 import { AdminSkillPage } from './pages/AdminSkillPage'
+
+// 临时隐藏 Skill 管理入口（仅管理员维护用）；恢复导航入口时改回 true，页面与 /admin/skill 路由始终保留。
+const SHOW_SKILL_ADMIN = false
 
 type Route =
   | { type: 'home' }
@@ -69,14 +73,20 @@ export function App() {
       setRoute({ type: 'task', id })
       window.history.pushState({}, '', `/tasks/${id}`)
     } catch (error) {
-      if (error instanceof ApiError && (error.status === 404 || error.status === 401)) {
-        if (error.status === 401) setSessionReady(false)
-        resetToHome()
+      if (error instanceof ApiError && error.status === 401) {
+        setSessionReady(false)
+        return
+      }
+      if (error instanceof ApiError && error.status === 404) {
+        setTask(null)
+        setRoute({ type: 'home' })
+        window.history.replaceState({}, '', '/')
+        setError('这条研究记录不可用或已被清理，请从研究历史中重新选择。')
         return
       }
       setError('任务暂时无法打开，请稍后重试。')
     }
-  }, [resetToHome])
+  }, [])
 
   const startTask = useCallback(async (newResearch = false) => {
     if (startingRef.current) return
@@ -105,9 +115,8 @@ export function App() {
 
   useEffect(() => {
     if (!sessionReady) return
-    if (route.type === 'home') void startTask()
     if (route.type === 'task' && task?.id !== route.id) void openTask(route.id)
-  }, [sessionReady, route, task?.id, startTask, openTask])
+  }, [sessionReady, route, task?.id, openTask])
 
   const qualityText = qualityMode === 'auto'
     ? `自动${effectiveQuality === 'lite' ? '·流畅' : ''}`
@@ -135,14 +144,17 @@ export function App() {
       <ConnectionBanner />
       <nav className="app-nav" aria-label="应用导航">
         <span className="app-nav__brand">研究图谱</span>
+        <button type="button" onClick={resetToHome}>首页</button>
         <button type="button" onClick={() => {
           setRoute({ type: 'history' })
           window.history.pushState({}, '', '/history')
         }}>研究历史</button>
-        <button type="button" onClick={() => {
-          setRoute({ type: 'admin' })
-          window.history.pushState({}, '', '/admin/skill')
-        }}>Skill 管理</button>
+        {SHOW_SKILL_ADMIN && (
+          <button type="button" onClick={() => {
+            setRoute({ type: 'admin' })
+            window.history.pushState({}, '', '/admin/skill')
+          }}>Skill 管理</button>
+        )}
         <button
           type="button"
           className="app-nav__quality"
@@ -156,9 +168,21 @@ export function App() {
       </nav>
       {error && <p className="app-message app-message--error" role="alert">{error}</p>}
       {loading && <LoadingSkeleton label="正在创建研究任务…" />}
+      {route.type === 'home' && (
+        <HomePage
+          starting={loading}
+          onStart={() => void startTask(true)}
+          onHistory={() => {
+            setRoute({ type: 'history' })
+            window.history.pushState({}, '', '/history')
+          }}
+        />
+      )}
       {route.type === 'history' && <HistoryPage onOpen={(id) => void openTask(id)} />}
       {route.type === 'admin' && <AdminSkillPage />}
-      {route.type === 'task' && task?.id === route.id && <TaskPage task={task} onTask={updateTask} />}
+      {route.type === 'task' && task?.id === route.id && (
+        <TaskPage task={task} onTask={updateTask} onHome={resetToHome} />
+      )}
     </div>
   )
 }

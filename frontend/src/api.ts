@@ -19,6 +19,8 @@ export interface TaskView {
   progress?: TaskProgress | null
   job_id?: string | null
   direction?: string
+  mode?: string
+  delivery?: string
 }
 
 export interface ArtifactLink {
