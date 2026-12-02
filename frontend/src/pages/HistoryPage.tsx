@@ -1,17 +1,21 @@
 import { useEffect, useState } from 'react'
 
-import { listTasks } from '../api'
+import { ApiError, listTasks } from '../api'
 import { PageTransition } from '../components/PageTransition'
 import type { TaskView } from '../api'
 
+// `state` alone cannot describe where a task waits: `collecting_mode` covers both
+// the direction card and the mode card, so the label is derived from `next_card`.
+const cardLabels: Record<string, string> = {
+  direction: '待确认方向',
+  mode: '待确认用途',
+  terms: '待确认术语',
+  years: '待确认年限',
+  adjustment: '待调整设定',
+  delivery: '待确认交付形式',
+}
+
 const stateLabels: Record<string, string> = {
-  queued: '排队中',
-  collecting_direction: '待确认方向',
-  collecting_mode: '待确认用途',
-  collecting_terms: '待确认术语',
-  collecting_years: '待确认年限',
-  collecting_adjustment: '待调整设定',
-  collecting_delivery: '待确认交付形式',
   searching: '检索中',
   generating: '生成中',
   verifying: '复核中',
@@ -44,9 +48,16 @@ function metaLine(task: TaskView) {
   return chips.filter(Boolean).join(' · ')
 }
 
-export function HistoryPage({ onOpen }: { onOpen: (taskId: string) => void }) {
+export function HistoryPage({
+  onOpen,
+  onSessionExpired,
+}: {
+  onOpen: (taskId: string) => void
+  onSessionExpired?: () => void
+}) {
   const [tasks, setTasks] = useState<TaskView[]>([])
   const [error, setError] = useState(false)
+  const [loading, setLoading] = useState(true)
 
   useEffect(() => {
     let active = true
@@ -54,13 +65,18 @@ export function HistoryPage({ onOpen }: { onOpen: (taskId: string) => void }) {
       .then((result) => {
         if (active) setTasks(result.tasks)
       })
-      .catch(() => {
-        if (active) setError(true)
+      .catch((cause) => {
+        if (!active) return
+        if (cause instanceof ApiError && cause.status === 401) onSessionExpired?.()
+        else setError(true)
+      })
+      .finally(() => {
+        if (active) setLoading(false)
       })
     return () => {
       active = false
     }
-  }, [])
+  }, [onSessionExpired])
 
   return (
     <PageTransition>
@@ -72,7 +88,8 @@ export function HistoryPage({ onOpen }: { onOpen: (taskId: string) => void }) {
           <p>这里只显示当前会话创建的任务，点击任意一条可以继续查看或恢复该研究。</p>
         </header>
         {error && <p role="alert" className="app-message app-message--error">历史记录暂时无法读取。</p>}
-        {!error && tasks.length === 0 && <p className="app-message">当前会话还没有研究任务。</p>}
+        {loading && !error && <p className="app-message" role="status">正在读取研究记录…</p>}
+        {!loading && !error && tasks.length === 0 && <p className="app-message">当前会话还没有研究任务。</p>}
         <div className="history-list">
           {tasks.map((task) => (
             <button key={task.id} type="button" className="full-power-card history-item" onClick={() => onOpen(task.id)}>
@@ -80,7 +97,11 @@ export function HistoryPage({ onOpen }: { onOpen: (taskId: string) => void }) {
                 <strong>{task.direction?.trim() || '未填写方向的研究'}</strong>
                 <small>{metaLine(task)}</small>
               </span>
-              <span className="history-state">{stateLabels[task.state] ?? task.state}</span>
+              <span className="history-state">
+                {task.next_card
+                  ? cardLabels[task.next_card] ?? '待确认'
+                  : stateLabels[task.state] ?? task.state}
+              </span>
             </button>
           ))}
         </div>

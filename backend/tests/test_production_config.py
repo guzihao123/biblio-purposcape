@@ -17,6 +17,7 @@ def configure(monkeypatch, **overrides):
         'DATABASE_URL': 'postgresql://user:password@db.example/landscape',
         'SESSION_SECRET': 's' * 32,
         'ADMIN_TOKEN': 'a' * 32,
+        'TRUSTED_PROXY_IPS': '*',
     }
     values.update(overrides)
     for key, value in values.items():
@@ -56,6 +57,17 @@ def test_render_marker_enforces_production_guards(monkeypatch):
             RENDER='true',
             DATABASE_URL='sqlite:///./test.db',
         )
+
+
+def test_production_rejects_missing_trusted_proxy_configuration(monkeypatch):
+    # An unset value would silently key every rate limit on the proxy address.
+    with pytest.raises(RuntimeError, match='TRUSTED_PROXY_IPS'):
+        configure(monkeypatch, TRUSTED_PROXY_IPS='   ')
+
+
+def test_production_accepts_wildcard_trusted_proxy(monkeypatch):
+    settings = configure(monkeypatch, TRUSTED_PROXY_IPS='*')
+    assert settings.trusted_proxy_ips == '*'
 
 
 def test_production_rejects_short_secrets(monkeypatch):

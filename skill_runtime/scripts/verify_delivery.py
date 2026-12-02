@@ -231,6 +231,15 @@ log("⑤字数", LO <= word_count <= HI, "正文 %s=%d（区间%d-%d，不含参
 cited_order = [int(x) for x in re.findall(r"\[(\d+)\]", body)]
 cited_display = set(cited_order)
 listed_display = set(int(x) for x in re.findall(r"^\[(\d+)\]", refsec, flags=re.M))
+# PPT 的参考文献页抽取后是 Markdown 表格（| R1 | [1] | ... |），独立单元格
+# [n] 与主稿行首 [n] 等价；否则对 PPT 文本的二次复核会把已有条目误判为 0 条。
+for line in refsec.splitlines():
+    if not line.lstrip().startswith('|'):
+        continue
+    for cell in line.strip().strip('|').split('|'):
+        match = re.fullmatch(r'\[(\d+)\]', cell.strip())
+        if match:
+            listed_display.add(int(match.group(1)))
 listed = listed_display
 bad = []
 if cited_display - listed_display:

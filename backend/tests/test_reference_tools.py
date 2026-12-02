@@ -168,6 +168,20 @@ def test_no_abstract_paper_may_be_listed_but_not_cited(tmp_path):
     assert 'ref 2 无摘要却被正文引用' in cited.stdout
 
 
+def test_ppt_reference_table_rows_are_recognised_as_listed_entries(tmp_path):
+    body = (
+        '文献事实[1]。\n\n'
+        '## 参考文献\n\n'
+        '|  | C1 | C2 |\n'
+        '| --- | --- | --- |\n'
+        '| R1 | [1] | A AUTHOR. With abstract[J]. Fixture Journal, 2024. |\n'
+    )
+    result = run_delivery_verifier(tmp_path, body)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert '条目0条均挂ref_no' not in result.stdout
+    assert '[FAIL] ⑥参考文献完整性' not in result.stdout
+
+
 def test_renumber_changes_only_real_body_citations():
     body = (
         '正文先引[2]，再引[1]。\n'

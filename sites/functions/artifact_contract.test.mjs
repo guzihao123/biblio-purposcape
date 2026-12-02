@@ -28,6 +28,12 @@ function restoreDeno() {
 installDenoMock();
 globalThis.__LANDSCAPE_STORAGE__ = (await import('../../dev/storage-stub.mjs')).storage;
 globalThis.fetch = async (url) => {
+  if (url === 'https://python.example/api/health') {
+    return new Response(JSON.stringify({ status: 'ok' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }
   throw new Error(`unexpected upstream call: ${url}`);
 };
 await import('./index.ts');

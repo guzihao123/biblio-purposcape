@@ -75,13 +75,82 @@ function limitedStream(
 ): ReadableStream<Uint8Array> | null {
   if (!stream) return null;
   let received = 0;
-  return stream.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
-    transform(chunk, controller) {
-      received += chunk.byteLength;
-      if (received > MAX_BODY_BYTES) controller.error(new Error('upstream_response_too_large'));
-      else controller.enqueue(chunk);
+  const reader = stream.getReader();
+  // Binary artifacts stay streaming, but any failure after the 200 status has
+  // been sent must abort the body: a truncated file is worse than a failed
+  // download, and the client already retries failed requests.
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          controller.close();
+          return;
+        }
+        received += value.byteLength;
+        if (received > MAX_BODY_BYTES) {
+          await reader.cancel().catch(() => undefined);
+          controller.error(new Error('upstream_response_too_large'));
+          return;
+        }
+        controller.enqueue(value);
+      } catch (error) {
+        controller.error(error);
+      }
     },
-  }));
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
+}
+
+function forwardedHeaders(response: Response): Headers {
+  const headers = new Headers({
+    'content-type': response.headers.get('content-type') || 'application/octet-stream',
+    'cache-control': response.headers.get('cache-control') || 'no-store',
+  });
+  for (const name of [
+    'set-cookie',
+    'content-disposition',
+    'retry-after',
+    'content-security-policy',
+    'x-content-type-options',
+  ]) {
+    const value = response.headers.get(name);
+    if (value) headers.set(name, value);
+  }
+  return headers;
+}
+
+async function bufferedResponse(response: Response, headers: Headers): Promise<Response> {
+  if (response.status === 204 || response.status === 304 || !response.body) {
+    return new Response(null, { status: response.status, headers });
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let received = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      received += value.byteLength;
+      if (received > MAX_BODY_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        return json({ error: 'upstream_response_too_large' }, 502);
+      }
+      chunks.push(value);
+    }
+  } catch {
+    await reader.cancel().catch(() => undefined);
+    return json({ error: 'upstream_response_failed' }, 502);
+  }
+  const bytes = new Uint8Array(received);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new Response(bytes, { status: response.status, headers });
 }
 
 interface ForwardInit {
@@ -110,14 +179,12 @@ async function forward(path: string, init: ForwardInit = {}): Promise<Response> 
   });
   const declaredBytes = Number(response.headers.get('content-length') || 0);
   if (declaredBytes > MAX_BODY_BYTES) return json({ error: 'upstream_response_too_large' }, 502);
-  const responseHeaders = new Headers({
-    'content-type': response.headers.get('content-type') || 'application/octet-stream',
-    'cache-control': response.headers.get('cache-control') || 'no-store',
-  });
-  const setCookie = response.headers.get('set-cookie');
-  if (setCookie) responseHeaders.set('set-cookie', setCookie);
-  const disposition = response.headers.get('content-disposition');
-  if (disposition) responseHeaders.set('content-disposition', disposition);
+  const responseHeaders = forwardedHeaders(response);
+  const contentType = response.headers.get('content-type') || '';
+  // JSON errors (including 429 with Retry-After) must be complete before the
+  // status line is sent; otherwise a mid-stream failure arrives as a 200 with
+  // an unparseable body.
+  if (/json/i.test(contentType)) return bufferedResponse(response, responseHeaders);
   return new Response(limitedStream(response.body), {
     status: response.status,
     headers: responseHeaders,
@@ -207,7 +274,22 @@ Deno.serve(async (request) => {
   const method = request.method;
 
   if (method === 'GET' && path === '/health') {
-    return json({ status: 'ok', python_api_configured: Boolean(apiOrigin()) });
+    const origin = apiOrigin();
+    if (!origin) return json({ status: 'error', python_api_configured: false }, 503);
+    try {
+      // A configured origin is not proof of life: ask the Python backend, which
+      // checks the DB and Redis. Keep the same response shape on success.
+      const probe = await fetch(`${origin}/api/health`, {
+        signal: AbortSignal.timeout(3000),
+        redirect: 'error',
+      });
+      const healthy = probe.status === 200;
+      await probe.body?.cancel().catch(() => undefined);
+      if (!healthy) return json({ status: 'error', python_api_configured: true }, 503);
+    } catch {
+      return json({ status: 'error', python_api_configured: true }, 503);
+    }
+    return json({ status: 'ok', python_api_configured: true });
   }
 
   const collection = path.match(/^\/internal\/artifacts\/([A-Za-z0-9-]{1,64})$/);

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 
+import { ApiError } from '../api'
 import { OptionCard } from './OptionCard'
 import type { OptionCardOption } from './OptionCard'
 import { MotionButton } from './MotionButton'
@@ -62,9 +63,35 @@ interface TaskWizardProps {
   card: TaskCard
   onSubmit?: TaskSubmit
   loadProjectThemes?: () => Promise<ProjectThemeOption[]>
+  /**
+   * Called when submitting fails. `ApiError` 401 means the session is gone, so
+   * the app can return to the login screen instead of showing a dead form.
+   */
+  onError?: (error: unknown) => void
+  /**
+   * Render the card as an embedded block instead of a page landmark. Required
+   * when a page already provides its own <main>, otherwise the document ends up
+   * with two main landmarks.
+   */
+  embedded?: boolean
 }
 
-export function TaskWizard({ card, onSubmit, loadProjectThemes }: TaskWizardProps) {
+const SUBMIT_ERROR_MESSAGES: Record<number, string> = {
+  401: '登录状态已过期，请重新进入研究空间。',
+  409: '这一步已经提交过，正在为你刷新，请稍候。',
+  422: '这一步的内容未通过校验，请检查后重试。',
+}
+
+function submitErrorMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (SUBMIT_ERROR_MESSAGES[error.status]) return SUBMIT_ERROR_MESSAGES[error.status]
+    if (error.status >= 500) return '服务暂时不可用，请稍后重试。'
+    return error.message || '提交失败，请稍后重试。'
+  }
+  return '网络连接中断，请检查网络后重试。'
+}
+
+export function TaskWizard({ card, onSubmit, loadProjectThemes, onError, embedded = false }: TaskWizardProps) {
   const [selected, setSelected] = useState<string[]>([])
   const [customValue, setCustomValue] = useState('')
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({})
@@ -80,6 +107,7 @@ export function TaskWizard({ card, onSubmit, loadProjectThemes }: TaskWizardProp
   const [themeError, setThemeError] = useState('')
   const [confirmed, setConfirmed] = useState<string[]>([])
   const [submitting, setSubmitting] = useState(false)
+  const [submitError, setSubmitError] = useState('')
   const submittingRef = useRef(false)
 
   useEffect(() => {
@@ -97,6 +125,7 @@ export function TaskWizard({ card, onSubmit, loadProjectThemes }: TaskWizardProp
     setThemesLoading(false)
     setThemeError('')
     setSubmitting(false)
+    setSubmitError('')
     submittingRef.current = false
   }, [card.id])
 
@@ -334,23 +363,30 @@ export function TaskWizard({ card, onSubmit, loadProjectThemes }: TaskWizardProp
       if (!cInfoNeedsMaterial) answer.c_material = ''
     }
     const submit = card.onSubmit ?? onSubmit
+    setSubmitError('')
     try {
       const result = submit?.(answer)
       if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
         await result
       }
       setConfirmed(confirmedValues)
-    } catch {
+    } catch (error) {
+      // Never fail silently: a swallowed 401/409/422/500 looks exactly like a
+      // button that did nothing, which makes users click it again.
       setConfirmed([])
+      if (error instanceof ApiError && error.status === 401) onError?.(error)
+      setSubmitError(submitErrorMessage(error))
     } finally {
       submittingRef.current = false
       setSubmitting(false)
     }
   }
 
+  const Shell: 'main' | 'section' = embedded ? 'section' : 'main'
+
   return (
     <PageTransition key={card.id} className="step-swap">
-      <main className="full-power-site wizard-page">
+      <Shell className="full-power-site wizard-page">
         <div className="site-orbit site-orbit--one" aria-hidden="true" />
         <div className="site-orbit site-orbit--two" aria-hidden="true" />
         <section className="wizard-shell" aria-labelledby={`${card.id}-title`}>
@@ -509,6 +545,9 @@ export function TaskWizard({ card, onSubmit, loadProjectThemes }: TaskWizardProp
                 <span aria-hidden="true">↗</span>
               </MotionButton>
             </footer>
+            {submitError && (
+              <p className="wizard-hint app-message--error" role="alert">{submitError}</p>
+            )}
             {confirmed.length > 0 && (
               <p className="wizard-receipt" role="status">
                 <span className="status-dot" aria-hidden="true" />
@@ -518,7 +557,7 @@ export function TaskWizard({ card, onSubmit, loadProjectThemes }: TaskWizardProp
             )}
           </form>
         </section>
-      </main>
+      </Shell>
     </PageTransition>
   )
 }

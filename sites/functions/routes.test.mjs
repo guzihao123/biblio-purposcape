@@ -7,11 +7,14 @@ const SESSION_ID = '123e4567-e89b-12d3-a456-426614174001';
 const UNKNOWN_SESSION_ID = '123e4567-e89b-12d3-a456-426614174002';
 const ADMIN_TOKEN = 'route-test-admin-token';
 let handler;
+let pythonOrigin = 'https://python.example';
+let healthStatus = 200;
+let healthUnreachable = false;
 const realDeno = Object.getOwnPropertyDescriptor(globalThis, 'Deno');
 const mockedDeno = {
   env: {
     get: (name) => ({
-      PYTHON_API_ORIGIN: 'https://python.example',
+      PYTHON_API_ORIGIN: pythonOrigin,
       WORKER_SHARED_SECRET: 'worker-test-secret',
     })[name],
   },
@@ -29,6 +32,13 @@ installDenoMock();
 const upstreamCalls = [];
 globalThis.fetch = async (url, init = {}) => {
   upstreamCalls.push({ url, init });
+  if (url === 'https://python.example/api/health') {
+    if (healthUnreachable) throw new Error('upstream_unreachable');
+    return new Response(JSON.stringify({ status: healthStatus === 200 ? 'ok' : 'error' }), {
+      status: healthStatus,
+      headers: { 'content-type': 'application/json' },
+    });
+  }
   if (url === `https://python.example/api/tasks/${TASK_ID}/answers/mode`) {
     return new Response(JSON.stringify({ next_card: 'terms' }), {
       status: 200,
@@ -348,4 +358,46 @@ test('B theme candidate subroute forwards the JSON body and session cookie', asy
   const upstream = upstreamCalls.at(-1);
   assert.equal(upstream.init.headers.cookie, 'invite_session=signed');
   assert.equal(new TextDecoder().decode(upstream.init.body), body);
+});
+
+test('health probes the Python backend and only stays green on a real 200', async () => {
+  const before = upstreamCalls.length;
+  const healthy = await handler(new Request('https://site.example/health'));
+  assert.equal(healthy.status, 200);
+  assert.deepEqual(await healthy.json(), { status: 'ok', python_api_configured: true });
+  const probe = upstreamCalls.at(-1);
+  assert.equal(probe.url, 'https://python.example/api/health');
+  assert.ok(probe.init.signal, 'health probe needs a timeout signal');
+  assert.equal(upstreamCalls.length, before + 1);
+
+  healthStatus = 503;
+  try {
+    const unhealthy = await handler(new Request('https://site.example/health'));
+    assert.equal(unhealthy.status, 503);
+    assert.deepEqual(await unhealthy.json(), { status: 'error', python_api_configured: true });
+  } finally {
+    healthStatus = 200;
+  }
+});
+
+test('health reports 503 when the Python backend is unreachable', async () => {
+  healthUnreachable = true;
+  try {
+    const response = await handler(new Request('https://site.example/health'));
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { status: 'error', python_api_configured: true });
+  } finally {
+    healthUnreachable = false;
+  }
+});
+
+test('health reports 503 when PYTHON_API_ORIGIN is not configured', async () => {
+  pythonOrigin = '';
+  try {
+    const response = await handler(new Request('https://site.example/health'));
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { status: 'error', python_api_configured: false });
+  } finally {
+    pythonOrigin = 'https://python.example';
+  }
 });

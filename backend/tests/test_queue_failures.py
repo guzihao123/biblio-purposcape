@@ -9,7 +9,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.models import Base, InviteSession, Task, TaskAnswer, TaskJob, TaskProgress
+from app.models import Base, InviteSession, Task, TaskAnswer, TaskEvent, TaskJob, TaskProgress
 from app.queueing import (
     QueueAdapter,
     QueueEnqueueError,
@@ -436,3 +436,28 @@ def test_worker_rate_limit_is_a_safe_retryable_failure_without_service_call(
     assert 'traceback' not in event
     assert db.query(TaskJob).filter_by(task_id=task.id, kind='search').one().status == 'failed'
     assert _stage_counter_values(isolated_rate_limiter, 'model') == []
+
+
+def test_enqueue_db_failure_marks_task_error_instead_of_orphaning(db, task, monkeypatch):
+    """A transient DB failure while marking the stage queued must not strand the
+    task in `searching` with a `pending` job that no recovery pass looks at."""
+    from sqlalchemy.exc import OperationalError
+
+    def boom(factory, task_id, stage):
+        raise OperationalError('update task_jobs set status=queued', {}, Exception('db down'))
+
+    monkeypatch.setattr('app.queueing._mark_stage_queued', boom)
+    monkeypatch.setattr('app.queueing.DB_RETRY_ATTEMPTS', 1)
+    monkeypatch.setattr('app.task_lease.lease_alive', lambda *args, **kwargs: True)
+    adapter = QueueAdapter(queue=SimpleNamespace(enqueue=lambda *a, **k: None))
+
+    with pytest.raises(QueueEnqueueError):
+        adapter.enqueue_stage(task.id, 'search')
+
+    db.expire_all()
+    failed = db.get(Task, task.id)
+    assert failed.state == TaskState.ERROR.value
+    assert db.query(TaskJob).filter_by(task_id=task.id).one().status in {'failed', 'pending'}
+    assert db.query(TaskEvent).filter_by(
+        task_id=task.id, event_type='enqueue_failed',
+    ).count() == 1

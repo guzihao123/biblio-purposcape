@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 
-import { artifactUrl, getReport } from '../api'
+import { ApiError, artifactUrl, getReport } from '../api'
 import type { ReportPayload } from '../api'
 import { PageTransition } from '../components/PageTransition'
 import { ReportText } from '../components/ReportText'
@@ -20,7 +20,15 @@ const downloadLabels: Record<string, string> = {
   'conformance.md': '查看需求对账',
 }
 
-export function ReportPage({ taskId, onHome }: { taskId: string; onHome?: () => void }) {
+export function ReportPage({
+  taskId,
+  onHome,
+  onSessionExpired,
+}: {
+  taskId: string
+  onHome?: () => void
+  onSessionExpired?: () => void
+}) {
   const [report, setReport] = useState<ReportPayload | null>(null)
   const [error, setError] = useState(false)
 
@@ -30,13 +38,15 @@ export function ReportPage({ taskId, onHome }: { taskId: string; onHome?: () => 
       .then((result) => {
         if (active) setReport(result)
       })
-      .catch(() => {
-        if (active) setError(true)
+      .catch((cause) => {
+        if (!active) return
+        if (cause instanceof ApiError && cause.status === 401) onSessionExpired?.()
+        else setError(true)
       })
     return () => {
       active = false
     }
-  }, [taskId])
+  }, [taskId, onSessionExpired])
 
   if (error) {
     return <main className="full-power-site content-page"><p role="alert" className="app-message app-message--error">报告暂时无法读取，请稍后重试。</p></main>
@@ -102,8 +112,14 @@ export function ReportPage({ taskId, onHome }: { taskId: string; onHome?: () => 
               ?? (artifact.name.endsWith('-引言.docx') ? '下载引言 Word' : undefined)
               ?? (artifact.name.endsWith('-文献综述.docx') ? '下载文献综述 Word' : undefined)
               ?? (artifact.name.endsWith('.docx') ? '下载 Word 报告' : undefined)
-            if (!label) return null
-            return <a key={artifact.name} className="full-power-button" href={artifactUrl(artifact.url)} download>{label}</a>
+            // Falling back to "download this file" keeps a newly added deliverable
+            // reachable instead of silently hiding it because the label map lags
+            // behind the backend.
+            return (
+              <a key={artifact.name} className="full-power-button" href={artifactUrl(artifact.url)} download>
+                {label ?? `下载 ${artifact.name}`}
+              </a>
+            )
           })}
         </nav>
       </article>

@@ -8,6 +8,12 @@ services:
     envVars:
       - key: APP_ENV
         value: production
+      # Render only exposes the service through its own edge, so the immediate
+      # peer is always that proxy. "*" trusts it and resolves the client from the
+      # rightmost X-Forwarded-For hop (the one our edge appends). Without this the
+      # per-IP rate-limit budgets collapse into one global bucket.
+      - key: TRUSTED_PROXY_IPS
+        value: "*"
       - key: DATABASE_URL
         sync: false
       - key: REDIS_URL
@@ -51,6 +57,10 @@ services:
     envVars:
       - key: APP_ENV
         value: production
+      # Same proxy trust as the web service; the worker only needs it because it
+      # shares the production configuration validator.
+      - key: TRUSTED_PROXY_IPS
+        value: "*"
       - key: DATABASE_URL
         sync: false
       - key: REDIS_URL

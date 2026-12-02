@@ -445,3 +445,38 @@ def test_provider_rate_limits_and_server_errors_are_retried():
 
     assert RateLimitError in _OPENAI_TRANSIENT_ERRORS
     assert InternalServerError in _OPENAI_TRANSIENT_ERRORS
+
+
+def test_retry_budget_is_per_stage_not_per_task(db, session_factory):
+    task, job = make_task(db, status='failed', checkpoint=None)
+    task.state = 'error'
+    job.kind = 'generate'
+    # Three earlier throttles belong to the search stage; the generate stage has
+    # only been throttled once and must still get its retries.
+    for _ in range(3):
+        db.add(TaskEvent(
+            task_id=task.id,
+            event_type='rate_limited',
+            payload={'stage': 'search', 'retry_after': 0},
+        ))
+    db.add(TaskEvent(
+        task_id=task.id,
+        event_type='rate_limited',
+        payload={'stage': 'generate', 'retry_after': 0},
+    ))
+    old = datetime.now(timezone.utc) - timedelta(seconds=90)
+    db.execute(text('UPDATE task_progress SET updated_at = :old'), {'old': old.isoformat()})
+    db.commit()
+
+    enqueued = []
+    result = schedule_due_retries(
+        session_factory=session_factory,
+        now=lambda: datetime.now(timezone.utc),
+        enqueue=lambda task_id, stage, delay: enqueued.append((task_id, stage, delay)),
+    )
+
+    assert result and result[0]['action'] == 'requeued'
+    assert enqueued == [(task.id, 'generate', 0)]
+    assert db.query(TaskEvent).filter_by(
+        task_id=task.id, event_type='retry_exhausted',
+    ).count() == 0

@@ -1,4 +1,5 @@
 import hashlib
+import logging
 import os
 import json
 import re
@@ -37,6 +38,8 @@ from app.schemas import CardId, TaskState
 
 
 install_worker_log_redaction()
+
+logger = logging.getLogger(__name__)
 
 QUEUE_NAME = os.environ.get('TASK_QUEUE_NAME', 'landscape')
 SAFE_FAILURE_MESSAGE = '任务执行失败，请稍后重试。'
@@ -293,6 +296,25 @@ def _record_failure_in_new_session(
                 return
             _dispose_engine()
             _db_retry_pause(attempt)
+
+
+def _record_enqueue_failure_safely(task_id, stage, protected, session_factory=None):
+    """Record an enqueue-side failure without ever masking the enqueue error."""
+    try:
+        _record_failure_in_new_session(
+            task_id,
+            stage,
+            None,
+            protected,
+            session_factory=session_factory,
+            event_type='enqueue_failed',
+            message=SAFE_ENQUEUE_MESSAGE,
+        )
+    except Exception:
+        # The database that just rejected the stage write may still be down. The
+        # caller re-raises a safe public error, so only log that the bookkeeping
+        # write itself failed instead of letting it hide the real cause.
+        logger.warning('enqueue failure could not be recorded', exc_info=True)
 
 
 def _consume_stage_quotas(db, task, stage, input_hash):
@@ -650,7 +672,14 @@ class QueueAdapter:
                     attempt == DB_RETRY_ATTEMPTS - 1
                     or not _is_transient_db_error(error)
                 ):
-                    raise
+                    # The task is already committed as searching/generating. If we
+                    # re-raise without recording anything it becomes an orphan that
+                    # no recovery pass will ever look at (recovery scans `started`,
+                    # retry scans `failed`, and this job is still `pending`).
+                    _record_enqueue_failure_safely(
+                        task_id, stage, protected_traceback(error), factory,
+                    )
+                    raise QueueEnqueueError(SAFE_ENQUEUE_MESSAGE) from None
                 _dispose_engine()
                 _db_retry_pause(attempt)
 

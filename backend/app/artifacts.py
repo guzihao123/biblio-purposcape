@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import logging
 import mimetypes
 import os
 from pathlib import Path
@@ -15,6 +16,8 @@ from app.sites_store import (
     validate_filename,
     validate_task_id,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -151,7 +154,11 @@ class ArtifactStore:
             except (ArtifactIntegrityError, ValueError):
                 raise HTTPException(status_code=404, detail='Artifact not found') from None
             except Exception:
-                pass
+                # A transport failure is not "missing". Falling through to the local
+                # copy would silently serve a stale artifact, so fail closed with the
+                # same generic message (the caller must not learn storage details).
+                logger.warning('remote artifact read failed', exc_info=True)
+                raise HTTPException(status_code=404, detail='Artifact not found') from None
             else:
                 return RemoteArtifact(
                     content=content,

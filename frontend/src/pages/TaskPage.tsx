@@ -1,6 +1,6 @@
 import { useCallback, useEffect } from 'react'
 
-import { answerTask, getProjectThemeCandidates, getTask } from '../api'
+import { ApiError, answerTask, getProjectThemeCandidates, getTask } from '../api'
 import type { TaskView } from '../api'
 import { MotionSteps } from '../components/MotionSteps'
 import { PageTransition } from '../components/PageTransition'
@@ -13,11 +13,12 @@ interface TaskPageProps {
   task: TaskView
   onTask: (task: TaskView) => void
   onHome?: () => void
+  onSessionExpired?: () => void
 }
 
 const activeStates = new Set(['searching', 'generating', 'verifying'])
 
-export function TaskPage({ task, onTask, onHome }: TaskPageProps) {
+export function TaskPage({ task, onTask, onHome, onSessionExpired }: TaskPageProps) {
   useEffect(() => {
     if (!activeStates.has(task.state)) return
     const timer = window.setInterval(() => {
@@ -36,9 +37,9 @@ export function TaskPage({ task, onTask, onHome }: TaskPageProps) {
     [task.id],
   )
 
-  if (task.state === 'done') return <ReportPage taskId={task.id} onHome={onHome} />
+  if (task.state === 'done') return <ReportPage taskId={task.id} onHome={onHome} onSessionExpired={onSessionExpired} />
   if (task.state === 'dashboard_ready' || task.state === 'adjusting') {
-    return <DashboardPage task={task} onTask={onTask} />
+    return <DashboardPage task={task} onTask={onTask} onSessionExpired={onSessionExpired} />
   }
   if (activeStates.has(task.state)) {
     const progress = task.progress
@@ -98,6 +99,9 @@ export function TaskPage({ task, onTask, onHome }: TaskPageProps) {
       card={task.card}
       onSubmit={submit}
       loadProjectThemes={loadProjectThemes}
+      onError={onSessionExpired ? (error) => {
+        if (error instanceof ApiError && error.status === 401) onSessionExpired()
+      } : undefined}
     />
   )
   return <main className="full-power-site content-page"><p className="app-message">正在准备下一步…</p></main>

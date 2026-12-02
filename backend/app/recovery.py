@@ -23,6 +23,8 @@ from app.rate_limit import get_rate_limiter
 from app.schemas import CardId, TaskState
 from app.task_expiry import expire_idle_collection_tasks
 
+logger = logging.getLogger(__name__)
+
 
 _REDACTED = '[REDACTED]'
 _REDACTED_PATH = '[REDACTED_PATH]'
@@ -329,16 +331,30 @@ def recover_interrupted_tasks(
         stale_after = int(os.environ.get('STAGE_STALE_SECONDS', '1800'))
     results = []
     with session_factory() as db:
-        jobs = db.query(TaskJob).filter_by(status='started').all()
+        # `started` covers a worker that died mid-stage. `pending` covers a task
+        # whose state was committed before enqueueing but whose job never reached
+        # the queue (for example a transient database failure while marking the
+        # stage queued). Both leave the user staring at a spinner forever.
+        jobs = db.query(TaskJob).filter(TaskJob.status.in_(['started', 'pending'])).all()
         for job in jobs:
             progress = db.get(TaskProgress, job.task_id)
-            if progress is None or progress.updated_at is None:
-                continue
-            if _seconds(current, progress.updated_at) < stale_after:
-                continue
             task = db.get(Task, job.task_id)
             if task is None:
                 continue
+            # A `pending` job never entered the queue, so it has no progress row
+            # to date it. Age it from the task row, which was written when the
+            # state was committed.
+            reference = progress.updated_at if progress is not None else None
+            if reference is None and job.status == 'pending':
+                reference = task.updated_at
+            if reference is None:
+                continue
+            if _seconds(current, reference) < stale_after:
+                continue
+            if progress is None:
+                progress = TaskProgress(task_id=job.task_id, stage=job.kind)
+                db.add(progress)
+                db.flush()
             checkpoint = progress.checkpoint or {}
             stage = checkpoint.get('stage') or job.kind
             if checkpoint and stage in {'search', 'generate'}:
@@ -403,6 +419,13 @@ def schedule_due_retries(
                 task_id=job.task_id,
                 event_type='rate_limited',
             ).order_by(TaskEvent.id).all()
+            # The retry budget belongs to one stage, not to the whole task: a
+            # search that was throttled three times must not exhaust the budget
+            # for the later generate stage.
+            events = [
+                event for event in events
+                if (event.payload or {}).get('stage', job.kind) == job.kind
+            ]
             if not events:
                 continue
             if len(events) >= max_attempts:
@@ -466,11 +489,19 @@ def start_recovery_scheduler(interval=60):
     from threading import Thread
 
     def loop():
+        failures = 0
         while True:
             try:
                 run_recovery_cycle()
+                failures = 0
             except Exception:
-                pass
+                # This loop is the only safety net for tasks that were interrupted
+                # mid-stage. Swallowing the error silently means a broken recovery
+                # looks exactly like "nothing to recover".
+                failures += 1
+                logger.exception(
+                    'recovery cycle failed (%d consecutive failure(s))', failures,
+                )
             time.sleep(interval)
 
     thread = Thread(target=loop, name='landscape-recovery', daemon=True)

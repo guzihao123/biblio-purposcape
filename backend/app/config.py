@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     session_secret: str = ''
     session_ttl_seconds: int = Field(default=604800, gt=0)
     admin_token: str = ''
+    trusted_proxy_ips: str = ''
     seed_base_skill: bool = False
     qwen_api_key: str = ''
     qwen_base_url: str = ''
@@ -54,6 +55,10 @@ def get_settings() -> Settings:
         invalid.append('SESSION_SECRET')
     if len(settings.admin_token.strip().encode('utf-8')) < 32:
         invalid.append('ADMIN_TOKEN')
+    # Without this the rate limiter keys every visitor on the reverse proxy's
+    # socket address, so the per-IP budgets become global site-wide budgets.
+    if not settings.trusted_proxy_ips.strip():
+        invalid.append('TRUSTED_PROXY_IPS')
     if invalid:
         raise RuntimeError('Invalid production configuration: ' + ', '.join(invalid))
     return settings

@@ -61,6 +61,14 @@ def test_render_marks_web_and_worker_as_production():
     assert blueprint.count('value: production') == 2
 
 
+def test_render_configures_trusted_proxy_for_both_services():
+    # Without this every visitor resolves to the edge proxy's address and the
+    # per-IP rate limits become a single site-wide budget.
+    blueprint = read('render.yaml')
+    assert blueprint.count('key: TRUSTED_PROXY_IPS') == 2
+    assert blueprint.count('value: "*"') == 2
+
+
 def test_dockerfile_does_not_copy_local_env_or_databases_into_build_stages():
     dockerfile = read('Dockerfile')
     assert 'COPY frontend/ ./' not in dockerfile

@@ -127,6 +127,13 @@ def normalize_idempotency_key(value):
     return normalized
 
 
+# "*" explicitly opts into "the immediate peer is always my reverse proxy".
+# It is meant for platforms where the origin is only reachable through that
+# proxy (Render, Fly, Cloud Run). The rightmost forwarded entry is then used,
+# because the trusted edge appends the real client address last.
+TRUST_ANY_PROXY = '*'
+
+
 def _trusted_networks(values):
     if values is None:
         values = os.environ.get('TRUSTED_PROXY_IPS', '')
@@ -135,12 +142,18 @@ def _trusted_networks(values):
     networks = []
     for value in values:
         normalized = str(value).strip()
-        if normalized:
-            networks.append(ipaddress.ip_network(normalized, strict=False))
+        if not normalized:
+            continue
+        if normalized == TRUST_ANY_PROXY:
+            networks.append(TRUST_ANY_PROXY)
+            continue
+        networks.append(ipaddress.ip_network(normalized, strict=False))
     return tuple(networks)
 
 
 def _is_trusted(address, networks):
+    if TRUST_ANY_PROXY in networks:
+        return True
     return any(address in network for network in networks)
 
 
@@ -169,7 +182,10 @@ def source_ip_from_request(request, trusted_proxies=None):
     for address in reversed(chain):
         if not _is_trusted(address, networks):
             return address.compressed
-    return chain[0].compressed if chain else peer.compressed
+    # Every hop is trusted, so the client sits in the chain itself. The
+    # rightmost entry is the one appended by our own edge and is the only one a
+    # caller cannot forge; the leftmost is supplied by the client.
+    return chain[-1].compressed if chain else peer.compressed
 
 
 def _digest(value):

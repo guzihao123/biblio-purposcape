@@ -41,20 +41,37 @@ export function App() {
   const [error, setError] = useState('')
   const startingRef = useRef(false)
   const idempotencyKeyRef = useRef<string | null>(null)
+  // Bumped whenever navigation happens, so a slow `openTask` response for a
+  // previous route can never overwrite the route the user moved to.
+  const openSequenceRef = useRef(0)
 
   useEffect(() => {
-    const update = () => setRoute(readRoute())
+    const update = () => {
+      openSequenceRef.current += 1
+      setRoute(readRoute())
+    }
     window.addEventListener('popstate', update)
     return () => window.removeEventListener('popstate', update)
   }, [])
 
   const updateTask = useCallback((next: TaskView) => setTask(next), [])
 
+  const handleSessionExpired = useCallback(() => setSessionReady(false), [])
+
   const resetToHome = useCallback(() => {
+    openSequenceRef.current += 1
     setTask(null)
     setError('')
     setRoute({ type: 'home' })
     window.history.replaceState({}, '', '/')
+  }, [])
+
+  // Every non-task navigation goes through here so that it also invalidates an
+  // in-flight openTask(); otherwise a slow response would push the user back.
+  const goTo = useCallback((next: Route, path: string) => {
+    openSequenceRef.current += 1
+    setRoute(next)
+    window.history.pushState({}, '', path)
   }, [])
 
   const cycleQuality = useCallback(() => {
@@ -66,13 +83,17 @@ export function App() {
   }, [])
 
   const openTask = useCallback(async (id: string) => {
+    const sequence = ++openSequenceRef.current
     setError('')
     try {
       const loaded = await getTask(id)
+      // A newer navigation (back button, another task, home) owns the route now.
+      if (sequence !== openSequenceRef.current) return
       setTask(loaded)
       setRoute({ type: 'task', id })
       window.history.pushState({}, '', `/tasks/${id}`)
     } catch (error) {
+      if (sequence !== openSequenceRef.current) return
       if (error instanceof ApiError && error.status === 401) {
         setSessionReady(false)
         return
@@ -90,6 +111,8 @@ export function App() {
 
   const startTask = useCallback(async (newResearch = false) => {
     if (startingRef.current) return
+    // Creating a task invalidates any in-flight open so it cannot redirect away.
+    openSequenceRef.current += 1
     if (newResearch || !idempotencyKeyRef.current) {
       idempotencyKeyRef.current = globalThis.crypto?.randomUUID?.()
         ?? `research-${Date.now()}-${Math.random().toString(36).slice(2)}`
@@ -129,8 +152,10 @@ export function App() {
         <ConnectionBanner />
         <InvitePage
           onSuccess={() => {
+            // Only mark the session ready. A deep link to a task must survive the
+            // login step: the effect below re-runs openTask() for the current
+            // route, and a genuinely stale id is handled by its own 404 branch.
             setSessionReady(true)
-            if (readRoute().type === 'task') resetToHome()
           }}
           onBadgeIntroActiveChange={setBadgeIntroActive}
         />
@@ -145,15 +170,9 @@ export function App() {
       <nav className="app-nav" aria-label="应用导航">
         <span className="app-nav__brand">研究图谱</span>
         <button type="button" onClick={resetToHome}>首页</button>
-        <button type="button" onClick={() => {
-          setRoute({ type: 'history' })
-          window.history.pushState({}, '', '/history')
-        }}>研究历史</button>
+        <button type="button" onClick={() => goTo({ type: 'history' }, '/history')}>研究历史</button>
         {SHOW_SKILL_ADMIN && (
-          <button type="button" onClick={() => {
-            setRoute({ type: 'admin' })
-            window.history.pushState({}, '', '/admin/skill')
-          }}>Skill 管理</button>
+          <button type="button" onClick={() => goTo({ type: 'admin' }, '/admin/skill')}>Skill 管理</button>
         )}
         <button
           type="button"
@@ -172,16 +191,13 @@ export function App() {
         <HomePage
           starting={loading}
           onStart={() => void startTask(true)}
-          onHistory={() => {
-            setRoute({ type: 'history' })
-            window.history.pushState({}, '', '/history')
-          }}
+          onHistory={() => goTo({ type: 'history' }, '/history')}
         />
       )}
-      {route.type === 'history' && <HistoryPage onOpen={(id) => void openTask(id)} />}
+      {route.type === 'history' && <HistoryPage onOpen={(id) => void openTask(id)} onSessionExpired={handleSessionExpired} />}
       {route.type === 'admin' && <AdminSkillPage />}
       {route.type === 'task' && task?.id === route.id && (
-        <TaskPage task={task} onTask={updateTask} onHome={resetToHome} />
+        <TaskPage task={task} onTask={updateTask} onHome={resetToHome} onSessionExpired={handleSessionExpired} />
       )}
     </div>
   )

@@ -1,5 +1,6 @@
 """Recovery driven by RQ registries and authoritative per-owner stage jobs."""
 
+import logging
 from datetime import datetime, timezone
 
 import redis
@@ -9,6 +10,8 @@ from rq.registry import FailedJobRegistry, StartedJobRegistry
 
 from app.config import get_settings
 from app.task_store_sync import configured_task_store_sync
+
+logger = logging.getLogger(__name__)
 
 
 def _now(now):
@@ -36,7 +39,14 @@ def _records():
         ('failed', FailedJobRegistry(queue)),
     ):
         for rq_id in registry.get_job_ids():
-            rq_job = Job.fetch(rq_id, connection=connection)
+            # A registry can still list a job whose hash has expired. Aborting the
+            # whole sweep over one stale id would silently disable recovery for
+            # every other task, so skip it and keep going.
+            try:
+                rq_job = Job.fetch(rq_id, connection=connection)
+            except Exception:
+                logger.warning('skipping unreadable recovery job %s', rq_id, exc_info=True)
+                continue
             if len(rq_job.args) < 2:
                 continue
             task_id, stage = rq_job.args[:2]

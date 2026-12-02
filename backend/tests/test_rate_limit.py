@@ -304,6 +304,33 @@ def test_multi_proxy_chain_skips_only_explicitly_trusted_nodes():
     ) == '198.51.100.8'
 
 
+def test_wildcard_proxy_trusts_every_peer_and_uses_the_rightmost_hop():
+    def request(peer, forwarded):
+        return SimpleNamespace(
+            client=SimpleNamespace(host=peer),
+            headers={'x-forwarded-for': forwarded},
+        )
+
+    # A platform edge is trusted regardless of which subnet it announces from.
+    assert source_ip_from_request(request('10.0.0.1', '203.0.113.50'), ['*']) == '203.0.113.50'
+    assert source_ip_from_request(request('203.0.113.10', '198.51.100.20'), ['*']) == '198.51.100.20'
+    # No forwarding header: fall back to the peer, never to a fabricated value.
+    assert source_ip_from_request(request('10.0.0.1', ''), ['*']) == '10.0.0.1'
+    # A client-supplied leftmost entry must never win: only the hop appended by
+    # our own edge is authoritative, so the rightmost entry is used.
+    assert source_ip_from_request(request('10.0.0.1', '1.2.3.4, 203.0.113.50'), ['*']) == '203.0.113.50'
+
+
+def test_wildcard_proxy_does_not_change_explicit_subnet_behaviour():
+    request = SimpleNamespace(
+        client=SimpleNamespace(host='198.51.100.20'),
+        headers={'x-forwarded-for': '203.0.113.50'},
+    )
+    # A direct visitor is still never trusted just because a wildcard is set
+    # elsewhere in the configuration file.
+    assert source_ip_from_request(request, ['10.0.0.0/8']) == '198.51.100.20'
+
+
 @pytest.mark.parametrize(
     ('forwarded', 'expected'),
     [

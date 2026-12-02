@@ -517,15 +517,14 @@ async def answer_task_card(
                 },
                 headers={'Retry-After': '5'},
             ) from None
+    # task_payload() is the authority on what actually happened: enqueueing may
+    # have recorded a failure (lease expired, queue down) that already moved the
+    # task to `error`. Overwriting it with the decision would tell the client the
+    # stage is still running while the server has given up.
     response = retry_db_operation(
         db, lambda: task_payload(db, db.get(Task, task.id))
     )
     response['job_id'] = result.job_id
-    response['state'] = result.state.value
-    response['next_card'] = result.next_card.value if result.next_card else None
-    response['card'] = retry_db_operation(
-        db, lambda: task_payload(db, db.get(Task, task.id))['card']
-    )
     return response
 
 
@@ -541,6 +540,28 @@ def list_task_artifacts(
 
 def _artifact_disposition(filename):
     return 'inline' if Path(filename).suffix.lower() in {'.html', '.svg'} else 'attachment'
+
+
+def _artifact_security_headers(filename):
+    """Headers shared by every route that serves a stored artifact.
+
+    Inline HTML/SVG runs on this origin, so it must be sandboxed exactly like
+    the snapshot route. Keeping one helper means the two routes cannot drift.
+    """
+    headers = {
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+    }
+    if _artifact_disposition(filename) == 'inline':
+        headers['Content-Security-Policy'] = (
+            "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; "
+            "default-src 'self' data: blob: https:; "
+            "script-src 'self' 'unsafe-inline' https:; "
+            "style-src 'self' 'unsafe-inline' https:; "
+            "img-src 'self' data: blob: https:; "
+            "font-src 'self' data: https:"
+        )
+    return headers
 
 
 def _mobile_html_with_signed_image(html, signed_query):
@@ -578,7 +599,7 @@ def download_task_artifact(
             media_type=path.content_type,
             headers={
                 'Content-Disposition': f'{_artifact_disposition(path.filename)}; filename="{path.filename}"',
-                'Cache-Control': 'private, no-store',
+                **_artifact_security_headers(path.filename),
             },
         )
     if path.name.lower() == 'mobile.html' and signature:
@@ -590,14 +611,14 @@ def download_task_artifact(
             media_type='text/html; charset=utf-8',
             headers={
                 'Content-Disposition': 'inline; filename="mobile.html"',
-                'Cache-Control': 'private, no-store',
+                **_artifact_security_headers(path.name),
             },
         )
     return FileResponse(
         path,
         filename=path.name,
         content_disposition_type=_artifact_disposition(path.name),
-        headers={'Cache-Control': 'private, no-store'},
+        headers=_artifact_security_headers(path.name),
     )
 
 
@@ -712,25 +733,12 @@ def read_snapshot_artifact(
     except ValueError:
         raise HTTPException(status_code=404, detail='Artifact not found') from None
     inline = path.suffix.lower() in {'.html', '.svg'}
-    headers = {
-        'Cache-Control': 'private, no-store',
-        'X-Content-Type-Options': 'nosniff',
-    }
-    if inline:
-        headers['Content-Security-Policy'] = (
-            "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; "
-            "default-src 'self' data: blob: https:; "
-            "script-src 'self' 'unsafe-inline' https:; "
-            "style-src 'self' 'unsafe-inline' https:; "
-            "img-src 'self' data: blob: https:; "
-            "font-src 'self' data: https:"
-        )
     return FileResponse(
         path,
         filename=path.name,
         media_type=artifact_content_type(path.name),
         content_disposition_type='inline' if inline else 'attachment',
-        headers=headers,
+        headers=_artifact_security_headers(path.name),
     )
 
 
